@@ -1,214 +1,202 @@
 from contextlib import contextmanager
-from decimal import Decimal
+from datetime import date
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.rivex.database.database_callix.database_callix_clientes import DatabaseClientes
+from src.rivex.data_processing.Callix.limpeza_callix import LimpezaCallix
+from src.rivex.database.database_callix.database_callix_clientes import DatabaseClientesCallix
+from src.rivex.domain.exceptions import ErroAutenticacao, ErroConfiguracao
 from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
+from src.rivex.environments.discadores.Callix.callix import (
+    CallixCentralClient,
+    CallixClienteCollector,
+    GerarUrlCallix,
+)
 from src.rivex.pipeline.pipeline_discador.pipeline_callix import PipelineCallix
 
 
-def _make_pipeline():
-    """Cria uma instância de PipelineCallix com dependências externas mockadas."""
-    pipeline = PipelineCallix()
-    mock_db_callix = MagicMock()
-    mock_db_clientes = MagicMock()
-    return pipeline, {
-        "db_callix": mock_db_callix,
-        "db_clientes": mock_db_clientes,
-    }
-
-
-def _sample_dados_brutos_api(campanhas=None, resumo_data=None):
-    if campanhas is None:
-        campanhas = ["101", "202"]
-    if resumo_data is None:
-        resumo_data = [
-            {
-                "attributes": {
-                    "outgoing_count": 100,
-                    "outgoing_completed_count": 60,
-                    "outgoing_missed_count": 40,
-                    "outgoing_missed_agents_count": 10,
-                }
-            }
-        ]
+def _sample_dados_brutos():
     return {
-        "resumo": {"data": resumo_data},
-        "campanha": campanhas,
-    }
-
-
-def _sample_dados_brutos_req(tech_route="1036#01 - Pentagono (Tech: 103601)"):
-    return {
-        "accounts": {
+        "resumo": {
             "data": [
                 {
                     "attributes": {
-                        "simultaneousWebAccessPaidQty": 10,
-                        "simultaneousWebAccessPrice": 150.0,
+                        "outgoing_count": 100,
+                        "outgoing_completed_count": 60,
+                        "outgoing_missed_count": 40,
+                        "outgoing_missed_agents_count": 10,
                     }
                 }
             ]
         },
-        "campanhas": {
-            "data": [
-                {"attributes": {"powerAggressiveness": 2.5}},
-                {"attributes": {"powerAggressiveness": 3.5}},
-            ]
-        },
-        "outbound_routes": {
-            "data": [
-                {"id": "r1", "attributes": {"name": tech_route}},
-            ]
-        },
-        "chamadas_completas": {
-            "data": [
-                {"attributes": {"legs": [{"routeId": "r1"}]}}
-            ]
-        },
-        "user_performance_histories": {
+        "operadores": {
             "included": [
-                {"id": "u1", "type": "users", "attributes": {"name": "Maria"}}
+                {"id": "1", "type": "users", "attributes": {"name": "Maria"}},
+                {"id": "2", "type": "users", "attributes": {"name": "Joao"}},
             ],
             "data": [
                 {
-                    "relationships": {"user": {"data": {"id": "u1"}}},
-                    "attributes": {"answeredCount": 12},
-                }
+                    "relationships": {"user": {"data": {"id": "1"}}},
+                    "attributes": {"campaign_calls": 12, "answered_count": 15},
+                },
+                {
+                    "relationships": {"user": {"data": {"id": "1"}}},
+                    "attributes": {"campaign_calls": 8, "answered_count": 9},
+                },
+                {
+                    "relationships": {"user": {"data": {"id": "2"}}},
+                    "attributes": {"campaign_calls": 5, "answered_count": 7},
+                },
             ],
         },
     }
 
 
-class TestPipelineCallixLimpeza:
-    def test_limpar_dados_extrai_ids_campanha_e_valor_cliente(self):
-        pipeline, _ = _make_pipeline()
-        dados_api = _sample_dados_brutos_api(campanhas=["101", "202"])
-        dados_req = _sample_dados_brutos_req()
-
-        dict_limpeza, metricas_req = pipeline.limpar_dados(dados_api, dados_req)
-
-        assert dict_limpeza is not None
-        assert metricas_req is not None
-        assert dict_limpeza["Campanha"] == [101, 202]
-        assert dict_limpeza["Chamadas totais"] == 100
-        assert dict_limpeza["Chamadas aceitas"] == 60
-        assert dict_limpeza["Chamadas recusadas"] == 30
-        assert dict_limpeza["Chamadas abandonadas"] == 10
-        assert metricas_req["tech"] == "103601"
-        assert metricas_req["agressividade"] == 3.0
-        assert metricas_req["operadores_contratados"] == 10
-        assert metricas_req["valor_cliente"] == Decimal("1500.00")
-        assert metricas_req["rota_cliente"] == "1036#01 - Pentagono (Tech: 103601)"
-
-    def test_limpar_dados_sem_campanhas(self):
-        pipeline, _ = _make_pipeline()
-        dados_api = _sample_dados_brutos_api(campanhas=[])
-        dados_req = _sample_dados_brutos_req()
-
-        dict_limpeza, _ = pipeline.limpar_dados(dados_api, dados_req)
-
-        assert dict_limpeza is not None
-        assert dict_limpeza["Campanha"] == []
-
-    def test_limpar_dados_resumo_vazio(self):
-        pipeline, _ = _make_pipeline()
-        dados_api = _sample_dados_brutos_api(resumo_data=[])
-        dados_req = _sample_dados_brutos_req()
-
-        dict_limpeza, _ = pipeline.limpar_dados(dados_api, dados_req)
-
-        assert dict_limpeza is not None
-        assert dict_limpeza["Chamadas totais"] == 0
-        assert dict_limpeza["Chamadas aceitas"] == 0
-        assert dict_limpeza["Chamadas recusadas"] == 0
-        assert dict_limpeza["Chamadas abandonadas"] == 0
-
-
-class TestPipelineCallixColeta:
-    def test_coletar_dados_sucesso_e_fechamento_sessoes(self):
-        pipeline, _ = _make_pipeline()
-
-        with (
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.CallixAPICollector") as mock_api_cls,
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.CAllixRequisition") as mock_req_cls,
-        ):
-            mock_api_inst = mock_api_cls.return_value
-            mock_req_inst = mock_req_cls.return_value
-            mock_api_inst.api_callix.return_value = _sample_dados_brutos_api()
-            mock_req_inst.requisicao_callix.return_value = _sample_dados_brutos_req()
-
-            resultado = pipeline.coletar_dados("empresa.contech.callix.com.br", "tok-1")
-
-        assert resultado["erro"] is None
-        assert resultado["cliente"] == "empresa"
-        assert resultado["dados_brutos_api"] is not None
-        assert resultado["dados_brutos_req"] is not None
-        mock_api_inst.session.close.assert_called_once()
-        mock_req_inst.session.close.assert_called_once()
-
-    def test_coletar_dados_erro_retorna_dict_com_erro(self):
-        pipeline, _ = _make_pipeline()
-
-        with (
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.CallixAPICollector") as mock_api_cls,
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.CAllixRequisition") as mock_req_cls,
-        ):
-            mock_api_cls.return_value.api_callix.side_effect = RuntimeError("API timeout")
-            resultado = pipeline.coletar_dados("empresa.contech.callix.com.br", "tok-1")
-
-        assert resultado["cliente"] == "empresa"
-        assert resultado["dados_brutos_api"] is None
-        assert resultado["dados_brutos_req"] is None
-        assert isinstance(resultado["erro"], RuntimeError)
-        mock_api_cls.return_value.session.close.assert_called_once()
-        mock_req_cls.return_value.session.close.assert_called_once()
-
-
-class TestPipelineCallixEmpacotamento:
-    def test_empacotar_dados_sucesso_com_pydantic(self):
-        pipeline, _ = _make_pipeline()
-        dict_limpeza = {
-            "Chamadas totais": 100,
-            "Chamadas aceitas": 60,
-            "Chamadas recusadas": 30,
-            "Chamadas abandonadas": 10,
-            "Campanha": [101],
-        }
-        metricas_req = {
-            "agressividade": 2.5,
-            "chamadas_agentes": [{"agente": "Maria", "Chamadas atendidas": 12}],
-            "tech": "103601",
-            "operadores_contratados": 5,
-            "valor_cliente": Decimal("750.00"),
-            "rota_cliente": "1036#01 - Pentagono (Tech: 103601)",
-        }
-
-        cliente_reg, lista_agentes = pipeline.empacotar_dados(
-            dict_limpeza, metricas_req, "pentagonocontech"
+class TestGerarUrlCallix:
+    def test_normaliza_subdominio_e_url_completa(self):
+        urls = GerarUrlCallix()
+        assert urls.url_base_cliente("afsilvacontech") == "https://afsilvacontech.callix.com.br"
+        assert urls.url_base_cliente("afsilvacontech.callix.com.br") == "https://afsilvacontech.callix.com.br"
+        assert urls.url_base_cliente("https://afsilvacontech.callix.com.br/") == "https://afsilvacontech.callix.com.br"
+        assert urls.url_sub_accounts("https://contechsystem.callix.com.br/") == "https://contechsystem.callix.com.br/api/v1/sub_accounts"
+        assert (
+            urls.url_campaign_call_summaries("afsilvacontech")
+            == "https://afsilvacontech.callix.com.br/api/v1/campaign_call_summaries"
         )
 
+
+class TestCallixCentralECliente:
+    def test_central_client_sem_token_levanta_erro_configuracao(self):
+        cred = MagicMock(url_geral="https://contechsystem.callix.com.br", token="")
+        client = CallixCentralClient(credenciais=cred)
+        with pytest.raises(ErroConfiguracao, match="TOKEN_CALLIX"):
+            client.coletar_contas()
+
+    def test_central_client_pagina_com_lote_menor_que_limit(self):
+        cred = MagicMock(url_geral="https://contechsystem.callix.com.br", token="tok")
+        client = CallixCentralClient(credenciais=cred, retry_429_max=0)
+        with patch.object(client.hr, "req_get") as mock_get:
+            mock_get.side_effect = [
+                MagicMock(
+                    status_code=200,
+                    json=lambda: {
+                        "data": [{"id": 1}, {"id": 2}],
+                        "links": {"next": "/api/v1/sub_accounts?page[offset]=2"},
+                    },
+                ),
+                MagicMock(
+                    status_code=200,
+                    json=lambda: {"data": [{"id": 3}], "links": {}},
+                ),
+            ]
+            contas = client.coletar_contas()
+
+        assert len(contas) == 3
+        assert mock_get.call_count == 2
+        assert mock_get.call_args_list[1].kwargs["payload"]["page[offset]"] == 2
+
+    def test_coletor_cliente_retorna_resumo_e_operadores_sem_chamar_campaigns(self):
+        coletor = CallixClienteCollector(data="2026-11-27", retry_429_max=0)
+        with patch.object(coletor.hr, "req_get") as mock_get:
+            mock_get.side_effect = [
+                MagicMock(status_code=200, json=lambda: _sample_dados_brutos()["resumo"]),
+                MagicMock(status_code=200, json=lambda: _sample_dados_brutos()["operadores"]),
+            ]
+            dados = coletor.coletar_cliente("https://afsilvacontech.callix.com.br", "tok-123")
+
+        assert set(dados.keys()) == {"resumo", "operadores"}
+        assert mock_get.call_count == 2
+
+    def test_coletor_cliente_levanta_erro_autenticacao_em_401(self):
+        coletor = CallixClienteCollector(data="2026-11-27", retry_429_max=0)
+        with (
+            patch.object(coletor.hr, "req_get", return_value=MagicMock(status_code=401, text="Access denied")),
+            pytest.raises(ErroAutenticacao, match="401"),
+        ):
+            coletor.coletar_cliente("https://arrudascontech.callix.com.br", "tok-invalido")
+
+
+class TestLimpezaCallix:
+    def test_limpar_contas_centrais_normaliza_subdominio_e_espacos(self):
+        limpeza = LimpezaCallix()
+        contas = limpeza.limpar_contas_centrais(
+            [
+                {
+                    "id": 1,
+                    "attributes": {
+                        "name": "Contech - Alpha",
+                        "subdomain": "alphacontech.callix.com.br",
+                        "status": "active",
+                        "max_simultaneous_web_access": 12,
+                    },
+                },
+                {
+                    "id": 2,
+                    "attributes": {
+                        "name": "Inativa",
+                        "subdomain": "inativacontech",
+                        "status": "inactive",
+                        "max_simultaneous_web_access": 4,
+                    },
+                },
+            ]
+        )
+        assert contas == [
+            {
+                "equipe": "alphacontech",
+                "url": "https://alphacontech.callix.com.br",
+                "nome_conta": "Contech - Alpha",
+                "ativo": True,
+                "operadores_contratados": 12,
+            },
+            {
+                "equipe": "inativacontech",
+                "url": "https://inativacontech.callix.com.br",
+                "nome_conta": "Inativa",
+                "ativo": False,
+                "operadores_contratados": 4,
+            },
+        ]
+
+    def test_empacotar_cliente_usa_campaign_calls_e_valida_pydantic(self):
+        limpeza = LimpezaCallix()
+        cliente_reg, agentes_reg = limpeza.empacotar_cliente(
+            cliente_id=100001,
+            equipe="afsilvacontech",
+            data_ref=date(2026, 11, 27),
+            dados_brutos=_sample_dados_brutos(),
+            operadores_contratados=10,
+        )
         assert isinstance(cliente_reg, ClienteRegistro)
-        assert cliente_reg.cliente == "pentagono"
-        assert cliente_reg.tech == 103601
-        assert cliente_reg.operadores_contratados == 5
-        assert cliente_reg.lucro_empresa == Decimal("750.00")
-        assert lista_agentes is not None
-        assert len(lista_agentes) == 1
-        assert isinstance(lista_agentes[0], OperadorRegistro)
-        assert lista_agentes[0].nome_operador == "Maria"
-        assert lista_agentes[0].id == cliente_reg.id
+        assert cliente_reg.id == 100001
+        assert cliente_reg.cliente == "afsilva"
+        assert cliente_reg.chamadas == 100
+        assert cliente_reg.aceitas == 60
+        assert cliente_reg.recusadas == 30
+        assert cliente_reg.abandonadas == 10
+        assert cliente_reg.operadores_contratados == 10
+        assert len(agentes_reg) == 2
+        assert all(isinstance(a, OperadorRegistro) for a in agentes_reg)
+        mapa = {a.nome_operador: a.chamada_aceita for a in agentes_reg}
+        assert mapa == {"Maria": 20, "Joao": 5}
 
 
 class TestPipelineCallixExecutar:
-    def test_executar_fluxo_completo_e_fechamento_conexoes(self):
-        pipeline, mocks = _make_pipeline()
-        mocks["db_clientes"].consultar_view.return_value = [
-            {"cliente": "pentagono", "token": "tok-1"},
-            {"cliente": "sem_token", "token": None},
+    def test_executar_fluxo_completo_mockado(self):
+        pipeline = PipelineCallix()
+        mock_db_clientes = MagicMock()
+        mock_db_clientes.listar_ativos_sem_token.return_value = ["sem_token_cli"]
+        mock_db_clientes.consultar_view.return_value = [
+            {
+                "id": 100001,
+                "cliente": "afsilvacontech",
+                "url": "https://afsilvacontech.callix.com.br",
+                "token": "tok-1",
+                "operadores_contratados": 8,
+            }
         ]
+        mock_db_callix = MagicMock()
 
         @contextmanager
         def _fake_conn(_settings=None):
@@ -216,92 +204,49 @@ class TestPipelineCallixExecutar:
 
         with (
             patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.conexao_rivex", _fake_conn),
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.DatabaseClientes", return_value=mocks["db_clientes"]),
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.DatabaseCallix", return_value=mocks["db_callix"]),
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.CallixAPICollector") as mock_api_cls,
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.CAllixRequisition") as mock_req_cls,
+            patch(
+                "src.rivex.pipeline.pipeline_discador.pipeline_callix.DatabaseClientesCallix",
+                return_value=mock_db_clientes,
+            ),
+            patch(
+                "src.rivex.pipeline.pipeline_discador.pipeline_callix.DatabaseCallix",
+                return_value=mock_db_callix,
+            ),
+            patch(
+                "src.rivex.pipeline.pipeline_discador.pipeline_callix.CredenciaisCallix",
+                return_value=MagicMock(url_geral="https://contechsystem.callix.com.br", token=""),
+            ),
+            patch(
+                "src.rivex.pipeline.pipeline_discador.pipeline_callix.CallixClienteCollector"
+            ) as mock_col_cls,
         ):
-            mock_api_cls.return_value.api_callix.return_value = _sample_dados_brutos_api()
-            mock_req_cls.return_value.requisicao_callix.return_value = _sample_dados_brutos_req()
+            mock_col_cls.return_value.coletar_cliente.return_value = _sample_dados_brutos()
+            resumo = pipeline.executar(data=date(2026, 11, 27))
 
-            resumo = pipeline.executar()
-
-        mocks["db_callix"].db_callix.assert_called_once()
-        assert resumo.total == 2
+        mock_db_callix.db_callix.assert_called_once()
+        assert resumo.total == 1
         assert resumo.persistidos == 1
-        assert len(resumo.falhas) == 1
-
-    def test_executar_ignora_cliente_com_erro_e_persiste_validos(self):
-        pipeline, mocks = _make_pipeline()
-        mocks["db_clientes"].consultar_view.return_value = [
-            {"cliente": "gabrielcontech", "token": "tok-403"},
-            {"cliente": "pentagonocontech", "token": "tok-ok"},
-        ]
-
-        def _req_side_effect(cliente, token):
-            if cliente == "gabrielcontech":
-                raise ValueError("Server SDK não retornou userSessionToken (status=403)")
-            return _sample_dados_brutos_req()
-
-        @contextmanager
-        def _fake_conn(_settings=None):
-            yield MagicMock()
-
-        with (
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.conexao_rivex", _fake_conn),
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.DatabaseClientes", return_value=mocks["db_clientes"]),
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.DatabaseCallix", return_value=mocks["db_callix"]),
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.CallixAPICollector") as mock_api_cls,
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.CAllixRequisition") as mock_req_cls,
-        ):
-            mock_api_cls.return_value.api_callix.return_value = _sample_dados_brutos_api()
-            mock_req_cls.return_value.requisicao_callix.side_effect = _req_side_effect
-
-            resumo = pipeline.executar()
-
-        mocks["db_callix"].db_callix.assert_called_once()
-        assert resumo.persistidos == 1
-        assert len(resumo.falhas) == 1
-
-    def test_executar_sem_clientes_ativos_levanta_erro(self):
-        pipeline, mocks = _make_pipeline()
-        mocks["db_clientes"].consultar_view.return_value = []
-
-        @contextmanager
-        def _fake_conn(_settings=None):
-            yield MagicMock()
-
-        with (
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.conexao_rivex", _fake_conn),
-            patch("src.rivex.pipeline.pipeline_discador.pipeline_callix.DatabaseClientes", return_value=mocks["db_clientes"]),
-            pytest.raises(RuntimeError, match="Nenhum cliente ativo"),
-        ):
-            pipeline.executar()
-
-    def test_coletar_clientes_paralelo_loga_aviso_sem_token(self):
-        pipeline, _ = _make_pipeline()
-        clientes = [{"cliente": "sem_token", "token": None}]
-
-        with patch.object(pipeline.log, "aviso") as mock_aviso:
-            resultados, falhas = pipeline.coletar_clientes_paralelo(clientes)
-
-        assert resultados == []
-        assert falhas == ["sem_token: sem token"]
-        mock_aviso.assert_called_once()
-        assert mock_aviso.call_args.kwargs["cliente"] == "sem_token"
+        assert resumo.falhas == []
 
 
-class TestDatabaseClientes:
-    def test_consultar_view_mapeia_colunas_corretas(self):
+class TestDatabaseClientesCallix:
+    def test_consultar_view_mapeia_colunas(self):
         with patch(
             "src.rivex.database.database_callix.database_callix_clientes.ConexaoDatabaseRivex"
         ) as mock_conn_cls:
             mock_conn = mock_conn_cls.return_value
             mock_conn.cursor.fetchall.return_value = [
-                ("afsilvacontech", "tok-123"),
+                (100001, "afsilvacontech", "https://afsilvacontech.callix.com.br", "tok-123", 10),
             ]
-
-            db_clientes = DatabaseClientes()
+            db_clientes = DatabaseClientesCallix()
             resultado = db_clientes.consultar_view()
 
-        assert resultado == [{"cliente": "afsilvacontech", "token": "tok-123"}]
+        assert resultado == [
+            {
+                "id": 100001,
+                "cliente": "afsilvacontech",
+                "url": "https://afsilvacontech.callix.com.br",
+                "token": "tok-123",
+                "operadores_contratados": 10,
+            }
+        ]

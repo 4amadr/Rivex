@@ -55,4 +55,13 @@ class CredenciaisVonix:
         self.senha=os.getenv("SENHA_VONIX")
 
 
+class CredenciaisCallix:
+    def __init__(self):
+        load_dotenv(override=True)
+        url_bruta = os.getenv("URL_CALLIX") or os.getenv("URL_CALLIX_GERAL") or "https://contechsystem.callix.com.br"
+        token_bruto = os.getenv("TOKEN_CALLIX") or ""
+        self.url_geral = url_bruta.strip().strip('"').strip("'").rstrip("/")
+        self.token = token_bruto.strip().strip('"').strip("'")
+
+
         

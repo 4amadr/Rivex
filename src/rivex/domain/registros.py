@@ -58,7 +58,7 @@ class ClienteRegistro(BaseModel):
 
     @model_validator(mode="after")
     def _garantir_tech_ou_id(self) -> "ClienteRegistro":
-        if self.tech == 0 and self.discador != "Vonix":
+        if self.tech == 0 and self.discador == "Callix":
             object.__setattr__(self, "tech", self.id)
         return self
 
@@ -95,7 +95,7 @@ class OperadorRegistro(BaseModel):
 
     @model_validator(mode="after")
     def _garantir_tech_ou_id(self) -> "OperadorRegistro":
-        if self.tech == 0 and self.discador != "Vonix":
+        if self.tech == 0 and self.discador == "Callix":
             object.__setattr__(self, "tech", self.id)
         return self
 

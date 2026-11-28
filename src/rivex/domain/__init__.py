@@ -1,7 +1,6 @@
 from src.rivex.domain.exceptions import (
     ErroAutenticacao,
     ErroConfiguracao,
-    ErroHttpDiscador,
     RivexError,
 )
 from src.rivex.domain.registros import (
@@ -16,7 +15,6 @@ __all__ = [
     "ClienteRegistro",
     "ErroAutenticacao",
     "ErroConfiguracao",
-    "ErroHttpDiscador",
     "OperadorRegistro",
     "PipelineProtocol",
     "ResumoExecucao",

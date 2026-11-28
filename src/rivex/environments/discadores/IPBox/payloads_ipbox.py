@@ -1,32 +1,51 @@
-def payload_login_ipbox(login, senha):
-    payload_login = {
-        'doLogin': '1',
-        'login': f'{login}',
-        'senha': f'{senha}',
-        'Login': 'Entrar'
-    }
-    return payload_login
+from __future__ import annotations
 
-payload_get_clientes = {
-    'tipo': 'A',
-    'selectActive': 'Y'
+PAYLOAD_GET_FILAS = {
+    "tipo": "A",
+    "selectActive": "Y",
 }
 
-def headers_ipbox():
-    return {
-        'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36 Edg/148.0.0.0'
-    }
-
-def headers_api_telefonia(token):
-    return {
-  'Authorization': f'{token}',
-  'Content-Type': 'application/x-www-form-urlencoded'
+PAYLOAD_GET_USUARIOS = {
+    "selectActive": "Y",
 }
 
-def payload_api_telefonia(data, cliente):
-    cliente = cliente.strip()
-    # Retorna um dicionário puro em vez de uma string com '&'
-    return {"de": f"{data}000000", "ate": f"{data}235959", "operacao": cliente}
 
-def payload_get_clientes_painel_de_estado():
-    return {"selectActive": "Y"}
+def payload_login_ipbox(login: str, senha: str) -> dict[str, str]:
+    return {
+        "doLogin": "1",
+        "login": login,
+        "senha": senha,
+        "Login": "Entrar",
+    }
+
+
+def headers_ipbox() -> dict[str, str]:
+    return {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/148.0.0.0 Safari/537.36 Edg/148.0.0.0"
+        )
+    }
+
+
+def headers_api_ipbox(token: str) -> dict[str, str]:
+    return {
+        "Authorization": token,
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+
+
+def payload_api_periodo(data_yyyymmdd: str) -> dict[str, str]:
+    return {
+        "de": f"{data_yyyymmdd}000000",
+        "ate": f"{data_yyyymmdd}235959",
+    }
+
+
+def payload_api_chamadas(data_yyyymmdd: str, operacao: str) -> dict[str, str]:
+    return {
+        "de": f"{data_yyyymmdd}000000",
+        "ate": f"{data_yyyymmdd}235959",
+        "operacao": operacao.strip(),
+    }

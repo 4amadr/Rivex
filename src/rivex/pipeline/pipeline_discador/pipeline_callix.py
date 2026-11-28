@@ -2,18 +2,18 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
-from typing import Optional
+from typing import Any, Optional
 
-from src.rivex.config.settings import Settings
-from src.rivex.data_processing.Callix.callix_client_package import CallixClientData
-from src.rivex.data_processing.Callix.cleaner_callix_api import processar_dados
-from src.rivex.data_processing.Callix.cleaner_callix_req import limpeza_req_callix
+from src.rivex.config.settings import CredenciaisCallix, Settings
+from src.rivex.data_processing.Callix.limpeza_callix import LimpezaCallix
 from src.rivex.database.config_database import conexao_rivex
 from src.rivex.database.database_callix.database_callix import DatabaseCallix
-from src.rivex.database.database_callix.database_callix_clientes import DatabaseClientes
-from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro, ResumoExecucao
-from src.rivex.environments.discadores.Callix.callix import CallixAPICollector
-from src.rivex.environments.discadores.Callix.callix_req import CAllixRequisition
+from src.rivex.database.database_callix.database_callix_clientes import DatabaseClientesCallix
+from src.rivex.domain.registros import ResumoExecucao
+from src.rivex.environments.discadores.Callix.callix import (
+    CallixCentralClient,
+    CallixClienteCollector,
+)
 from src.rivex.utils.infra_utils.date_config import DateConfig
 from src.rivex.utils.logging_config import PipelineLogger
 
@@ -21,231 +21,153 @@ from src.rivex.utils.logging_config import PipelineLogger
 class PipelineCallix:
     nome = "callix"
 
-    def __init__(self, settings: Optional[Settings] = None):
+    def __init__(self, settings: Optional[Settings] = None) -> None:
         self.settings = settings
         self.log = PipelineLogger("callix")
+        self.limpeza = LimpezaCallix()
         callix_cfg = settings.callix if settings is not None else None
         self.max_workers = callix_cfg.max_workers if callix_cfg else 5
         self.retry_429_wait = float(callix_cfg.retry_429_wait) if callix_cfg else 60.0
         self.retry_429_max = callix_cfg.retry_429_max if callix_cfg else 5
         self.data_selecionada: date = DateConfig.ontem()
 
-    def coletar_dados(self, cliente: str, token: str) -> dict:
-        """Executa a coleta da API v1 e do Server SDK/v4 para um cliente."""
-        cliente_formatado = cliente.removesuffix(
-            "contech.callix.com.br"
-        ).rstrip(".")
+    def _sincronizar_ambiente_central(self, db_clientes: DatabaseClientesCallix) -> None:
+        credenciais = CredenciaisCallix()
+        if not credenciais.token:
+            self.log.aviso(
+                "TOKEN_CALLIX ausente no ambiente; sincronização central ignorada, usando contas do banco"
+            )
+            return
 
-        api = None
-        requisicao = None
-        data_str = self.data_selecionada.strftime("%Y-%m-%d")
-
+        central = CallixCentralClient(
+            credenciais=credenciais,
+            retry_429_wait=self.retry_429_wait,
+            retry_429_max=self.retry_429_max,
+        )
         try:
-            api = CallixAPICollector(
-                data_str,
-                retry_429_wait=self.retry_429_wait,
-                retry_429_max=self.retry_429_max,
-            )
-            requisicao = CAllixRequisition(
-                data=data_str,
-                retry_429_wait=self.retry_429_wait,
-                retry_429_max=self.retry_429_max,
-            )
+            contas_brutas = central.coletar_contas()
+            contas_limpas = self.limpeza.limpar_contas_centrais(contas_brutas)
+            db_clientes.sincronizar_contas(contas_limpas)
+            self.log.etapa("Contas centrais sincronizadas", total_contas=len(contas_limpas))
+        finally:
+            central.session.close()
 
-            dados_brutos_api = api.api_callix(token, cliente_formatado)
-            dados_brutos_req = requisicao.requisicao_callix(
-                cliente=cliente_formatado,
-                token=token,
-            )
-
+    def coletar_cliente(self, cliente_info: dict[str, Any]) -> dict[str, Any]:
+        """Coleta dados operacionais de uma instância Callix a partir da URL e token do DB."""
+        data_str = self.data_selecionada.strftime("%Y-%m-%d")
+        coletor = CallixClienteCollector(
+            data=data_str,
+            retry_429_wait=self.retry_429_wait,
+            retry_429_max=self.retry_429_max,
+        )
+        try:
+            alvo = cliente_info.get("url") or cliente_info["cliente"]
+            dados_brutos = coletor.coletar_cliente(alvo, cliente_info["token"])
             return {
-                "cliente": cliente_formatado,
-                "dados_brutos_api": dados_brutos_api,
-                "dados_brutos_req": dados_brutos_req,
+                "cliente_info": cliente_info,
+                "dados_brutos": dados_brutos,
                 "erro": None,
             }
-
         except Exception as erro:
             self.log.erro(
-                "Falha na extração do cliente",
+                "Falha na extração do cliente Callix",
                 erro=erro,
-                cliente=cliente_formatado,
+                cliente=cliente_info["cliente"],
             )
             return {
-                "cliente": cliente_formatado,
-                "dados_brutos_api": None,
-                "dados_brutos_req": None,
+                "cliente_info": cliente_info,
+                "dados_brutos": None,
                 "erro": erro,
             }
-
         finally:
-            for instancia in (api, requisicao):
-                sessao = getattr(instancia, "session", None)
-                if sessao is not None:
-                    sessao.close()
-
-    def limpar_dados(self, dados_brutos_api: dict, dados_brutos_req: dict):
-        """Limpa os dados da API v1 e do Server SDK/v4."""
-        try:
-            dict_limpeza = processar_dados(dados_brutos_api)
-            metricas_req = limpeza_req_callix(dados_brutos_req)
-            return dict_limpeza, metricas_req
-        except Exception as erro:
-            self.log.erro(
-                "Erro durante a limpeza dos dados Callix",
-                erro=erro,
-            )
-            return None, None
-
-    def empacotar_dados(
-        self,
-        dict_limpeza: dict,
-        metricas_req: dict,
-        cliente_formatado: str,
-    ) -> tuple[Optional[ClienteRegistro], Optional[list[OperadorRegistro]]]:
-        """Organiza os dados tratados nos modelos Pydantic canônicos."""
-        try:
-            empacotamento_callix = CallixClientData(
-                tech=metricas_req["tech"],
-                cliente=cliente_formatado.removesuffix("contech"),
-                chamadas=dict_limpeza["Chamadas totais"],
-                aceitas=dict_limpeza["Chamadas aceitas"],
-                recusadas=dict_limpeza["Chamadas recusadas"],
-                abandonadas=dict_limpeza["Chamadas abandonadas"],
-                agressividade=metricas_req["agressividade"],
-                data=self.data_selecionada,
-                agentes_info=metricas_req["chamadas_agentes"],
-                operadores_contratados=metricas_req.get("operadores_contratados", 0),
-                valor_cliente=metricas_req.get("valor_cliente", 0),
-                rota_cliente=metricas_req.get("rota_cliente"),
-            )
-
-            return (
-                empacotamento_callix.pacote_chamadas(),
-                empacotamento_callix.pacote_agentes(),
-            )
-        except Exception as erro:
-            self.log.erro(
-                "Erro ao empacotar dados do cliente",
-                erro=erro,
-                cliente=cliente_formatado,
-            )
-            return None, None
+            coletor.session.close()
 
     def coletar_clientes_paralelo(
-        self, clientes_db: list[dict]
-    ) -> tuple[list[dict], list[str]]:
-        """Executa a extração HTTP paralela para clientes com token cadastrado."""
-        resultados: list[dict] = []
+        self, clientes_db: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Executa extração paralela apenas para clientes válidos (com URL e token)."""
+        resultados: list[dict[str, Any]] = []
         falhas: list[str] = []
-        clientes_validos: list[dict] = []
+        validos: list[dict[str, Any]] = []
 
-        for cliente in clientes_db:
-            if not cliente.get("token"):
-                nome_cli = cliente.get("cliente") or "desconhecido"
-                self.log.aviso(
-                    "Cliente ignorado na coleta por ausência de token",
-                    cliente=nome_cli,
-                )
+        for item in clientes_db:
+            if not item.get("token"):
+                nome_cli = item.get("cliente") or "desconhecido"
+                self.log.aviso("Cliente ignorado por ausência de token", cliente=nome_cli)
                 falhas.append(f"{nome_cli}: sem token")
                 continue
-            clientes_validos.append(cliente)
+            validos.append(item)
 
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             tarefas = {
-                executor.submit(
-                    self.coletar_dados,
-                    cliente["cliente"],
-                    cliente["token"],
-                ): cliente["cliente"]
-                for cliente in clientes_validos
+                executor.submit(self.coletar_cliente, item): item["cliente"]
+                for item in validos
             }
-
             for future in as_completed(tarefas):
-                cliente = tarefas[future]
+                nome_cli = tarefas[future]
                 try:
-                    resultado = future.result()
-                    if resultado["erro"] is not None:
-                        falhas.append(f"{cliente}: {resultado['erro']}")
+                    res = future.result()
+                    if res["erro"] is not None:
+                        falhas.append(f"{nome_cli}: {res['erro']}")
                         continue
-                    resultados.append(resultado)
-                    self.log.etapa("Extração concluída", cliente=cliente)
+                    resultados.append(res)
+                    self.log.etapa("Extração concluída", cliente=nome_cli)
                 except Exception as erro:
-                    falhas.append(f"{cliente}: {erro}")
-                    self.log.erro(
-                        "Erro inesperado na coleta do cliente",
-                        erro=erro,
-                        cliente=cliente,
-                    )
+                    falhas.append(f"{nome_cli}: {erro}")
+                    self.log.erro("Erro inesperado na coleta Callix", erro=erro, cliente=nome_cli)
 
         return resultados, falhas
-
-    def _carregar_clientes_ativos(self) -> list[dict]:
-        db_settings = self.settings.db if self.settings is not None else None
-        with conexao_rivex(db_settings) as conn:
-            db_clientes = DatabaseClientes(conexao_compartilhada=conn)
-            return db_clientes.consultar_view()
 
     def executar(self, data: Optional[date] = None) -> ResumoExecucao:
         if data is not None:
             self.data_selecionada = data
 
-        clientes_db = self._carregar_clientes_ativos()
-        if not clientes_db:
-            raise RuntimeError("Nenhum cliente ativo encontrado no banco.")
+        db_settings = self.settings.db if self.settings is not None else None
+
+        with conexao_rivex(db_settings) as conn:
+            db_clientes = DatabaseClientesCallix(conexao_compartilhada=conn)
+            self._sincronizar_ambiente_central(db_clientes)
+
+            for sem_token in db_clientes.listar_ativos_sem_token():
+                self.log.aviso("Cliente ativo ignorado por ausência de token", cliente=sem_token)
+
+            clientes_ativos = db_clientes.consultar_view()
+
+        if not clientes_ativos:
+            raise RuntimeError("Nenhum cliente ativo com token encontrado na view do Callix.")
 
         self.log.inicio(
-            "Iniciando coleta de clientes ativos",
-            total_clientes=len(clientes_db),
+            "Iniciando coleta de clientes ativos Callix",
+            total_clientes=len(clientes_ativos),
             data=str(self.data_selecionada),
         )
 
-        resultados, falhas = self.coletar_clientes_paralelo(clientes_db)
-
-        self.log.etapa(
-            "Extração concluída",
-            coletados=len(resultados),
-            total_clientes=len(clientes_db),
-        )
+        resultados, falhas = self.coletar_clientes_paralelo(clientes_ativos)
 
         persistidos = 0
-        db_settings = self.settings.db if self.settings is not None else None
         with conexao_rivex(db_settings) as conn:
-            banco_callix = DatabaseCallix(conexao_compartilhada=conn)
-            for resultado in resultados:
-                cliente = resultado["cliente"]
+            db_callix = DatabaseCallix(conexao_compartilhada=conn)
+            for item in resultados:
+                info = item["cliente_info"]
+                equipe = info["cliente"]
                 try:
-                    dict_limpeza, metricas_req = self.limpar_dados(
-                        resultado["dados_brutos_api"],
-                        resultado["dados_brutos_req"],
+                    cliente_reg, agentes_reg = self.limpeza.empacotar_cliente(
+                        cliente_id=info["id"],
+                        equipe=equipe,
+                        data_ref=self.data_selecionada,
+                        dados_brutos=item["dados_brutos"],
+                        operadores_contratados=info.get("operadores_contratados", 0),
                     )
-                    if dict_limpeza is None or metricas_req is None:
-                        falhas.append(f"{cliente}: falha na limpeza")
-                        continue
-
-                    dados_cliente, dados_agente = self.empacotar_dados(
-                        dict_limpeza,
-                        metricas_req,
-                        cliente,
-                    )
-                    if dados_cliente is None or dados_agente is None:
-                        falhas.append(f"{cliente}: falha no empacotamento")
-                        continue
-
-                    banco_callix.db_callix(dados_cliente, dados_agente)
+                    db_callix.db_callix(cliente_reg, agentes_reg)
                     persistidos += 1
-                    self.log.etapa("Cliente processado e persistido", cliente=cliente)
+                    self.log.etapa("Cliente processado e persistido", cliente=equipe)
                 except Exception as erro:
-                    falhas.append(f"{cliente}: {erro}")
-                    self.log.erro(
-                        "Erro no processamento do cliente",
-                        erro=erro,
-                        cliente=cliente,
-                    )
+                    falhas.append(f"{equipe}: {erro}")
+                    self.log.erro("Erro ao limpar/persistir cliente Callix", erro=erro, cliente=equipe)
 
         resumo = ResumoExecucao(
             pipeline=self.nome,
-            total=len(clientes_db),
+            total=len(clientes_ativos),
             persistidos=persistidos,
             falhas=falhas,
         )

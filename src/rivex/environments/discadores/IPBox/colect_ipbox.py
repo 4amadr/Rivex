@@ -1,122 +1,171 @@
 from __future__ import annotations
 
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
 import requests
+from bs4 import BeautifulSoup
 
 from src.rivex.domain.exceptions import ErroAutenticacao
 from src.rivex.environments.discadores.IPBox.payloads_ipbox import (
-    headers_api_telefonia,
+    PAYLOAD_GET_FILAS,
+    PAYLOAD_GET_USUARIOS,
+    headers_api_ipbox,
     headers_ipbox,
-    payload_api_telefonia,
-    payload_get_clientes,
+    payload_api_chamadas,
+    payload_api_periodo,
     payload_login_ipbox,
 )
 from src.rivex.utils.requests_utils.requests import HttpRequisitions
 
 
 class UrlIpbox:
-    def __init__(self, url: str):
-        self.url = (url or "").rstrip("/")
+    def __init__(self, url_base: str):
+        self.url_base = (url_base or "").rstrip("/")
 
-    def _gerar_url_login(self) -> str:
-        return f"{self.url}/contech/autenticacao.php"
+    def login(self) -> str:
+        return f"{self.url_base}/contech/autenticacao.php"
 
-    def _gerar_url_clientes(self) -> str:
-        return f"{self.url}/contech/listFila.php"
+    def list_fila(self) -> str:
+        return f"{self.url_base}/contech/listFila.php"
 
-    def _gerar_url_agressividade(self) -> str:
-        return f"{self.url}/contech/editFila.php?act=alter&obj_fila_id="
+    def edit_fila(self, fila_id: str) -> str:
+        return f"{self.url_base}/contech/editFila.php?act=alter&obj_fila_id={fila_id}"
 
-    def _gerar_url_relatorio_chamadas(self) -> str:
-        return f"{self.url}/ipbox/api/getTA1"
+    def list_usuario(self) -> str:
+        return f"{self.url_base}/contech/listUsuario.php"
 
-    def _gerar_url_relatorio_agentes(self) -> str:
-        return f"{self.url}/ipbox/api/getPA1"
+    def api_get_filas(self) -> str:
+        return f"{self.url_base}/ipbox/api/getFilas"
 
+    def api_get_ta1(self) -> str:
+        return f"{self.url_base}/ipbox/api/getTA1"
 
-class IpboxInit:
-    def __init__(self, login: str, senha: str, data: str, url: str):
-        self.url = UrlIpbox(url)
-        self.login = login
-        self.senha = senha
-        self.data = data
-        self.http_client = HttpRequisitions(session=requests.Session(), servico="ipbox")
-
-    def login_ipbox(self) -> requests.Session:
-        """Autentica no IPBox e valida se a sessão foi aceita."""
-        resposta = self.http_client.requisicao_post(
-            payload_post=payload_login_ipbox(self.login, self.senha),
-            headers=headers_ipbox(),
-            url=self.url._gerar_url_login(),
-        )
-        corpo_lower = (resposta.text or "").lower()
-        if "autenticacao.php" in (resposta.url or "").lower() and "dologin" in corpo_lower:
-            raise ErroAutenticacao("Falha na autenticação do IPBox: credenciais inválidas.")
-        return self.http_client.session
-
-    def buscar_lista_clientes(self) -> requests.Response:
-        """Coleta o HTML com a relação de clientes ativos no IPBox."""
-        resposta = self.http_client.requisicao_get(
-            payload_get=payload_get_clientes,
-            headers=headers_ipbox(),
-            url=self.url._gerar_url_clientes(),
-        )
-        if "autenticacao.php" in (resposta.url or "").lower():
-            raise ErroAutenticacao("Sessão IPBox expirada ou não autenticada ao listar clientes.")
-        return resposta
-
-    def execucao_base_ipbox(self) -> tuple[requests.Session, str]:
-        """Orquestrador público da classe."""
-        sessao = self.login_ipbox()
-        clientes_html = self.buscar_lista_clientes().text
-        return sessao, clientes_html
+    def api_get_pa1(self) -> str:
+        return f"{self.url_base}/ipbox/api/getPA1"
 
 
-class IpboxClientConfig:
+class IpboxAuthClient:
     def __init__(
         self,
-        url: str,
+        url_base: str,
         login: str,
         senha: str,
-        data: str,
-        data_agentes: dict[str, str],
-        sessao_anterior: requests.Session,
         token: str,
+        session: requests.Session | None = None,
+        timeout: int = 30,
     ):
-        self.url = UrlIpbox(url)
+        self.urls = UrlIpbox(url_base)
         self.login = login
         self.senha = senha
-        self.data = data
-        self.data_agentes = data_agentes
-        self.session = sessao_anterior
-        self.http_client = HttpRequisitions(session=sessao_anterior, servico="ipbox")
         self.token = token
+        self.session = session or requests.Session()
+        self.http = HttpRequisitions(session=self.session, servico="ipbox", timeout=timeout)
+        self._autenticado = False
 
-    def get_agressividade(self, id_cliente: str) -> requests.Response:
-        return self.http_client.requisicao_get(
+    def autenticar(self) -> requests.Session:
+        resposta = self.http.req_post(
+            url=self.urls.login(),
             headers=headers_ipbox(),
-            url=f"{self.url._gerar_url_agressividade()}{id_cliente}",
-            payload_get={},
+            payload=payload_login_ipbox(self.login, self.senha),
+        )
+        corpo = (resposta.text or "").lower()
+        if "autenticacao.php" in (resposta.url or "").lower() and "dologin" in corpo:
+            raise ErroAutenticacao("Falha na autenticação do IPBox: credenciais inválidas.")
+        self._autenticado = True
+        return self.session
+
+    def req_html(self, url: str, params: dict[str, Any] | None = None) -> requests.Response:
+        if not self._autenticado:
+            self.autenticar()
+        resposta = self.http.req_get(
+            url=url,
+            headers=headers_ipbox(),
+            payload=params or {},
+        )
+        if "autenticacao.php" in (resposta.url or "").lower():
+            raise ErroAutenticacao("Sessão IPBox expirada ou não autenticada.")
+        return resposta
+
+    def req_api(self, url: str, payload: dict[str, Any] | None = None) -> requests.Response:
+        return self.http.req_post(
+            url=url,
+            headers=headers_api_ipbox(self.token),
+            payload=payload or {},
         )
 
-    def get_relatorio_chamadas(self, nome_cliente: str) -> requests.Response:
-        return self.http_client.requisicao_post(
-            headers=headers_api_telefonia(self.token),
-            payload_post=payload_api_telefonia(self.data, nome_cliente),
-            url=self.url._gerar_url_relatorio_chamadas(),
-        )
+    def coletar_ids_filas(self) -> tuple[str, list[dict[str, str]]]:
+        resposta = self.req_html(self.urls.list_fila(), params=PAYLOAD_GET_FILAS)
+        soup = BeautifulSoup(resposta.text or "", "html.parser")
+        filas: list[dict[str, str]] = []
 
-    def get_relatorio_agente(self) -> requests.Response:
-        return self.http_client.requisicao_post(
-            headers=headers_api_telefonia(self.token),
-            payload_post=self.data_agentes,
-            url=self.url._gerar_url_relatorio_agentes(),
-        )
+        for linha in soup.find_all("tr", class_=["linha1", "linha2"]):
+            celula_nome = linha.find("td", attrs={"nowrap": ""})
+            link = linha.find("a", href=True)
+            if celula_nome is None or link is None:
+                continue
+            fila_ids = parse_qs(urlparse(link["href"]).query).get("obj_fila_id")
+            if not fila_ids:
+                continue
+            filas.append(
+                {
+                    "id_fila": fila_ids[0].strip(),
+                    "nome_fila": celula_nome.get_text(" ", strip=True),
+                }
+            )
 
-    def execucao_ipbox(self, nome_cliente: str, id_cliente: str) -> dict:
-        agressividade = self.get_agressividade(id_cliente)
-        chamadas = self.get_relatorio_chamadas(nome_cliente)
-        return {
-            "Agressividade": agressividade.text,
-            "Chamadas": chamadas.json(),
-            "Operadores": agressividade.text,
-        }
+        return resposta.text, filas
+
+    def fechar(self) -> None:
+        self.session.close()
+
+
+class ColetaHtmlIpbox:
+    def __init__(self, auth_client: IpboxAuthClient):
+        self.auth = auth_client
+        self.urls = auth_client.urls
+
+    def coletar_edit_fila(self, fila_id: str) -> str:
+        return self.auth.req_html(self.urls.edit_fila(fila_id)).text
+
+    def coletar_usuarios(self) -> str:
+        return self.auth.req_html(self.urls.list_usuario(), params=PAYLOAD_GET_USUARIOS).text
+
+    def coletar_por_ids(self, filas: list[dict[str, str]]) -> dict[str, dict[str, str]]:
+        list_usuario_html = self.coletar_usuarios()
+        coletados: dict[str, dict[str, str]] = {}
+
+        for fila in filas:
+            fila_id = fila["id_fila"]
+            nome_fila = fila["nome_fila"]
+            coletados[nome_fila] = {
+                "id_fila": fila_id,
+                "edit_fila_html": self.coletar_edit_fila(fila_id),
+                "list_usuario_html": list_usuario_html,
+            }
+
+        return coletados
+
+
+class ColetaApiIpbox:
+    def __init__(self, auth_client: IpboxAuthClient, data_yyyymmdd: str):
+        self.auth = auth_client
+        self.urls = auth_client.urls
+        self.data_yyyymmdd = data_yyyymmdd
+
+    def coletar_filas(self) -> dict[str, Any]:
+        return self.auth.req_api(self.urls.api_get_filas(), payload={}).json()
+
+    def coletar_chamadas(self, operacao: str) -> dict[str, Any]:
+        resposta = self.auth.req_api(
+            self.urls.api_get_ta1(),
+            payload=payload_api_chamadas(self.data_yyyymmdd, operacao),
+        )
+        return resposta.json()
+
+    def coletar_agentes(self) -> dict[str, Any]:
+        resposta = self.auth.req_api(
+            self.urls.api_get_pa1(),
+            payload=payload_api_periodo(self.data_yyyymmdd),
+        )
+        return resposta.json()

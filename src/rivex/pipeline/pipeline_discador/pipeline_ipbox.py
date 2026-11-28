@@ -1,180 +1,145 @@
 from __future__ import annotations
 
 import os
-import time
 from datetime import date
-from typing import Optional
+from typing import Any, Optional
+
+from dotenv import load_dotenv
 
 from src.rivex.config.settings import Settings
-from src.rivex.data_processing.IPBox.limpeza_ipbox import (
-    empacotar_dados_agentes,
-    empacotar_dados_clientes,
-    gerar_html,
-    gerar_lista_clientes,
-    get_cliente,
-    get_identificador,
-    limpar_nome_cliente,
-    normalizar_nome_comparacao,
-)
+from src.rivex.data_processing.IPBox.limpeza_ipbox import LimpezaIpbox
 from src.rivex.database.config_database import conexao_rivex
 from src.rivex.database.database_ipbox.database_ipbox import DatabaseIpbox
+from src.rivex.database.database_ipbox.database_ipbox_clientes import DatabaseClientesIpbox
+from src.rivex.database.database_raw.raw_data import raw_ipbox
 from src.rivex.domain.exceptions import ErroAutenticacao
 from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro, ResumoExecucao
-from src.rivex.environments.discadores.IPBox.colect_ipbox import IpboxClientConfig, IpboxInit
+from src.rivex.environments.discadores.IPBox.colect_ipbox import (
+    ColetaApiIpbox,
+    ColetaHtmlIpbox,
+    IpboxAuthClient,
+)
 from src.rivex.utils.infra_utils.date_config import DateConfig
 from src.rivex.utils.logging_config import PipelineLogger, TransformLogger
 
 
 class PipelineIpbox:
-    """Orquestra extração, limpeza e carga de dados do discador IPBox."""
-
     nome = "ipbox"
 
     def __init__(self, settings: Optional[Settings] = None):
+        load_dotenv()
         self.settings = settings
         self.log = PipelineLogger("ipbox")
         self.transform_log = TransformLogger("ipbox")
+        self.limpeza = LimpezaIpbox()
 
         ipbox_cfg = settings.ipbox if settings is not None else None
         self.url = ipbox_cfg.url if ipbox_cfg else (os.getenv("URL_IPBOX") or "")
         self.login = ipbox_cfg.login if ipbox_cfg else (os.getenv("IPBOX_LOGIN") or "")
         self.senha = ipbox_cfg.password if ipbox_cfg else (os.getenv("IPBOX_PASSWORD") or "")
         self.token = ipbox_cfg.token if ipbox_cfg else (os.getenv("IPBOX_TOKEN") or "")
-        self.delay_segundos = ipbox_cfg.delay_segundos if ipbox_cfg else float(os.getenv("TEMPO_IPBOX", "5"))
 
-        self.data_ref: date = DateConfig.ontem()
-        self.data_ipbox = DateConfig.data_ipbox(data_ref=self.data_ref)
-        self.data_agentes = DateConfig.data_ipbox_payload(data_ref=self.data_ref)
+    def executar(
+        self,
+        data: Optional[date] = None,
+        persistir_raw: bool = True,
+    ) -> ResumoExecucao:
+        data_ref = data or DateConfig.ontem()
+        data_yyyymmdd = DateConfig.data_ipbox(data_ref=data_ref)
+        self.log.inicio("Iniciando pipeline IPBox", data=str(data_ref))
 
-    def autenticar_e_listar_clientes(self):
-        ipbox_init = IpboxInit(
-            url=self.url,
+        auth = IpboxAuthClient(
+            url_base=self.url,
             login=self.login,
             senha=self.senha,
-            data=self.data_ipbox,
+            token=self.token,
         )
-        return ipbox_init.execucao_base_ipbox()
-
-    def processar_cliente(
-        self, cliente: str, ipbox_client: IpboxClientConfig, id_cliente: str
-    ) -> Optional[ClienteRegistro]:
-        try:
-            dados_sujos = ipbox_client.execucao_ipbox(
-                nome_cliente=cliente, id_cliente=id_cliente
-            )
-            return empacotar_dados_clientes(
-                dados_sujos["Chamadas"],
-                cliente,
-                self.data_ref,
-                dados_sujos["Agressividade"],
-                dados_sujos["Operadores"],
-            )
-        except Exception as erro:
-            self.log.erro("Erro ao processar cliente IPBox", erro=erro, cliente=cliente)
-            return None
-
-    def executar(self, data: Optional[date] = None) -> ResumoExecucao:
-        if data is not None:
-            self.data_ref = data
-            self.data_ipbox = DateConfig.data_ipbox(data_ref=data)
-            self.data_agentes = DateConfig.data_ipbox_payload(data_ref=data)
-
-        self.log.inicio("Iniciando configuração do servidor IPBOX", data=str(self.data_ref))
-        sessao_logada = None
-        registros_para_persistir: list[tuple[ClienteRegistro, list[OperadorRegistro]]] = []
         falhas: list[str] = []
-        total_clientes = 0
+        filas_ativas: list[dict[str, str]] = []
+        html_por_equipe: dict[str, dict[str, str]] = {}
+        ta1_por_equipe: dict[str, dict[str, Any]] = {}
+        filas_api_json: dict[str, Any] = {}
+        pa1_json: dict[str, Any] = {}
+        list_fila_html = ""
 
         try:
-            sessao_logada, clientes_texto = self.autenticar_e_listar_clientes()
-            self.log.etapa("Sessão IPBOX autenticada; iniciando coleta de dados dos clientes")
+            list_fila_html, filas_brutas = auth.coletar_ids_filas()
+            filas_ativas = self.limpeza.filtrar_filas_ativas(filas_brutas)
+            if not filas_ativas:
+                raise ErroAutenticacao("Nenhuma fila ativa encontrada no IPBox.")
 
-            execucao_ipbox = IpboxClientConfig(
-                url=self.url,
-                login=self.login,
-                senha=self.senha,
-                data=self.data_ipbox,
-                data_agentes=self.data_agentes,
-                sessao_anterior=sessao_logada,
-                token=self.token,
-            )
+            coleta_html = ColetaHtmlIpbox(auth)
+            coleta_api = ColetaApiIpbox(auth, data_yyyymmdd=data_yyyymmdd)
 
-            html_clientes = gerar_html(clientes_texto)
-            lista_clientes = gerar_lista_clientes(html_clientes)
-            if not lista_clientes:
-                raise ErroAutenticacao(
-                    "Nenhum cliente encontrado no IPBox (lista vazia ou sessão inválida)."
-                )
+            html_por_equipe = coleta_html.coletar_por_ids(filas_ativas)
+            filas_api_json = coleta_api.coletar_filas()
+            pa1_json = coleta_api.coletar_agentes()
 
-            total_clientes = len(lista_clientes)
-            agentes_json = execucao_ipbox.get_relatorio_agente().json()
+            for fila in filas_ativas:
+                equipe = fila["nome_fila"]
+                edit_html = html_por_equipe[equipe]["edit_fila_html"]
+                operacao = self.limpeza.extrair_operacao_html(edit_html, fallback=equipe)
+                try:
+                    ta1_por_equipe[equipe] = coleta_api.coletar_chamadas(operacao)
+                except Exception as erro:
+                    falhas.append(f"{equipe}: erro API getTA1 ({erro})")
+                    ta1_por_equipe[equipe] = {}
+        finally:
+            auth.fechar()
 
-            for idx, cliente in enumerate(lista_clientes):
-                cliente_coletado = get_cliente(cliente)
-                id_cliente = get_identificador(cliente)
-
-                dados_cliente = self.processar_cliente(
-                    cliente_coletado,
-                    execucao_ipbox,
-                    id_cliente,
-                )
-                if dados_cliente is None:
-                    falhas.append(f"{cliente_coletado}: falha na coleta/limpeza")
-                    continue
-
-                cliente_norm = normalizar_nome_comparacao(limpar_nome_cliente(cliente_coletado))
-                lista_agentes: list[OperadorRegistro] = []
-
-                for agente in agentes_json.get("data", []):
-                    if agente.get("agente") == "TOTAIS":
-                        continue
-
-                    times = agente.get("times") or []
-                    if not times:
-                        continue
-
-                    nome_time_norm = normalizar_nome_comparacao(limpar_nome_cliente(times[0]))
-                    if nome_time_norm != cliente_norm:
-                        continue
-
-                    lista_agentes.append(
-                        empacotar_dados_agentes(
-                            agente,
-                            dados_cliente,
-                            self.data_ref,
-                        )
+        if persistir_raw:
+            with raw_ipbox() as db_raw:
+                for fila in filas_ativas:
+                    equipe = fila["nome_fila"]
+                    dados_html = html_por_equipe.get(equipe, {})
+                    db_raw.enviar_html_raw(
+                        equipe=equipe,
+                        list_fila_html=list_fila_html,
+                        edit_fila_html=dados_html.get("edit_fila_html"),
+                        list_usuario_html=dados_html.get("list_usuario_html"),
+                        data_coleta=data_ref,
+                    )
+                    db_raw.enviar_json_raw(
+                        equipe=equipe,
+                        get_filas_json=filas_api_json,
+                        get_ta1_json=ta1_por_equipe.get(equipe),
+                        get_pa1_json=pa1_json,
+                        data_coleta=data_ref,
                     )
 
-                self.transform_log.registrar_limpeza_chamadas(dados_cliente)
-                self.transform_log.registrar_limpeza_agente([a.model_dump() for a in lista_agentes])
-                registros_para_persistir.append((dados_cliente, lista_agentes))
-
-                if idx < total_clientes - 1 and self.delay_segundos > 0:
-                    time.sleep(self.delay_segundos)
-        finally:
-            if sessao_logada is not None:
-                sessao_logada.close()
-
         persistidos = 0
-        if registros_para_persistir:
-            db_settings = self.settings.db if self.settings is not None else None
-            with conexao_rivex(db_settings) as conn:
-                banco_ipbox = DatabaseIpbox(conexao_compartilhada=conn)
-                for dados_cliente, lista_agentes in registros_para_persistir:
-                    try:
-                        banco_ipbox.db_ipbox(dados_cliente, lista_agentes)
-                        persistidos += 1
-                    except Exception as erro:
-                        falhas.append(f"{dados_cliente.cliente}: {erro}")
-                        self.log.erro(
-                            "Erro ao persistir cliente IPBox",
-                            erro=erro,
-                            cliente=dados_cliente.cliente,
-                        )
+        db_settings = self.settings.db if self.settings is not None else None
+        with conexao_rivex(db_settings) as conn:
+            db_clientes = DatabaseClientesIpbox(conexao_compartilhada=conn)
+            db_ipbox = DatabaseIpbox(conexao_compartilhada=conn)
+
+            for fila in filas_ativas:
+                equipe = fila["nome_fila"]
+                try:
+                    cliente_id = db_clientes.garantir_id_cliente(equipe, nome_fila=equipe)
+                    dados_cliente: ClienteRegistro = self.limpeza.empacotar_cliente(
+                        cliente_id=cliente_id,
+                        equipe=equipe,
+                        data_ref=data_ref,
+                        chamadas_json=ta1_por_equipe.get(equipe),
+                        edit_fila_html=html_por_equipe.get(equipe, {}).get("edit_fila_html"),
+                    )
+                    agentes: list[OperadorRegistro] = self.limpeza.extrair_agentes_json(
+                        agentes_json=pa1_json,
+                        cliente_reg=dados_cliente,
+                        data_ref=data_ref,
+                    )
+                    self.transform_log.registrar_limpeza_chamadas(dados_cliente)
+                    self.transform_log.registrar_limpeza_agente([a.model_dump() for a in agentes])
+                    db_ipbox.db_ipbox(dados_cliente, agentes)
+                    persistidos += 1
+                except Exception as erro:
+                    falhas.append(f"{equipe}: {erro}")
+                    self.log.erro("Erro ao persistir cliente IPBox", erro=erro, cliente=equipe)
 
         resumo = ResumoExecucao(
             pipeline=self.nome,
-            total=total_clientes,
+            total=len(filas_ativas),
             persistidos=persistidos,
             falhas=falhas,
         )

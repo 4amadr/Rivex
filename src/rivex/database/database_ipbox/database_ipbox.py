@@ -16,8 +16,7 @@ class DatabaseIpbox:
     ):
         self.query_criar_tabela_chamadas = """
             CREATE TABLE IF NOT EXISTS dados_discador.chamadas_cliente_ipbox (
-                id INTEGER,
-                tech_cliente INTEGER NOT NULL,
+                id INTEGER NOT NULL,
                 equipe TEXT NOT NULL,
                 data DATE NOT NULL,
                 chamadas INTEGER NOT NULL,
@@ -26,18 +25,18 @@ class DatabaseIpbox:
                 abandonadas INTEGER NOT NULL,
                 agressividade FLOAT NOT NULL,
                 operadores_contratados INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (tech_cliente, equipe, data)
+                rota_cliente TEXT,
+                PRIMARY KEY (id, data)
             );
         """
         self.query_criar_tabela_agentes = """
             CREATE TABLE IF NOT EXISTS dados_discador.chamadas_agente_ipbox (
-                id INTEGER,
-                tech INTEGER NOT NULL,
+                id INTEGER NOT NULL,
                 equipe TEXT NOT NULL,
                 data DATE NOT NULL,
                 nome_agente TEXT NOT NULL,
                 chamadas_agente INTEGER NOT NULL,
-                PRIMARY KEY (tech, equipe, data, nome_agente)
+                PRIMARY KEY (id, data, nome_agente)
             );
         """
         self.migracoes = [
@@ -45,35 +44,108 @@ class DatabaseIpbox:
             _migracao_renomear_para_equipe("chamadas_agente_ipbox"),
             "ALTER TABLE dados_discador.chamadas_cliente_ipbox ADD COLUMN IF NOT EXISTS id INTEGER;",
             "ALTER TABLE dados_discador.chamadas_cliente_ipbox ADD COLUMN IF NOT EXISTS operadores_contratados INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE dados_discador.chamadas_cliente_ipbox ADD COLUMN IF NOT EXISTS rota_cliente TEXT;",
+            "ALTER TABLE dados_discador.chamadas_cliente_ipbox DROP COLUMN IF EXISTS tech_cliente;",
+            "DELETE FROM dados_discador.chamadas_cliente_ipbox WHERE id IS NULL;",
+            "ALTER TABLE dados_discador.chamadas_cliente_ipbox ALTER COLUMN id SET NOT NULL;",
+            """
+            DO $$
+            DECLARE
+                pk_name TEXT;
+                pk_def TEXT;
+            BEGIN
+                SELECT conname, pg_get_constraintdef(oid)
+                INTO pk_name, pk_def
+                FROM pg_constraint
+                WHERE conrelid = 'dados_discador.chamadas_cliente_ipbox'::regclass
+                  AND contype = 'p'
+                LIMIT 1;
+
+                IF pk_name IS NOT NULL AND pk_def <> 'PRIMARY KEY (id, data)' THEN
+                    EXECUTE format(
+                        'ALTER TABLE dados_discador.chamadas_cliente_ipbox DROP CONSTRAINT %I',
+                        pk_name
+                    );
+                    pk_name := NULL;
+                END IF;
+
+                IF pk_name IS NULL THEN
+                    DELETE FROM dados_discador.chamadas_cliente_ipbox a
+                    USING dados_discador.chamadas_cliente_ipbox b
+                    WHERE a.ctid < b.ctid
+                      AND a.id = b.id
+                      AND a.data = b.data;
+                    ALTER TABLE dados_discador.chamadas_cliente_ipbox
+                        ADD PRIMARY KEY (id, data);
+                END IF;
+            END $$;
+            """,
             "ALTER TABLE dados_discador.chamadas_agente_ipbox ADD COLUMN IF NOT EXISTS id INTEGER;",
+            "ALTER TABLE dados_discador.chamadas_agente_ipbox DROP COLUMN IF EXISTS tech;",
+            "DELETE FROM dados_discador.chamadas_agente_ipbox WHERE id IS NULL;",
+            "ALTER TABLE dados_discador.chamadas_agente_ipbox ALTER COLUMN id SET NOT NULL;",
+            """
+            DO $$
+            DECLARE
+                pk_name TEXT;
+                pk_def TEXT;
+            BEGIN
+                SELECT conname, pg_get_constraintdef(oid)
+                INTO pk_name, pk_def
+                FROM pg_constraint
+                WHERE conrelid = 'dados_discador.chamadas_agente_ipbox'::regclass
+                  AND contype = 'p'
+                LIMIT 1;
+
+                IF pk_name IS NOT NULL AND pk_def <> 'PRIMARY KEY (id, data, nome_agente)' THEN
+                    EXECUTE format(
+                        'ALTER TABLE dados_discador.chamadas_agente_ipbox DROP CONSTRAINT %I',
+                        pk_name
+                    );
+                    pk_name := NULL;
+                END IF;
+
+                IF pk_name IS NULL THEN
+                    DELETE FROM dados_discador.chamadas_agente_ipbox a
+                    USING dados_discador.chamadas_agente_ipbox b
+                    WHERE a.ctid < b.ctid
+                      AND a.id = b.id
+                      AND a.data = b.data
+                      AND a.nome_agente = b.nome_agente;
+                    ALTER TABLE dados_discador.chamadas_agente_ipbox
+                        ADD PRIMARY KEY (id, data, nome_agente);
+                END IF;
+            END $$;
+            """,
         ]
         self.query_chamadas = """
             INSERT INTO dados_discador.chamadas_cliente_ipbox (
-                id, tech_cliente, equipe, data, chamadas, completas,
-                recusadas, abandonadas, agressividade, operadores_contratados
+                id, equipe, data, chamadas, completas,
+                recusadas, abandonadas, agressividade, operadores_contratados, rota_cliente
             )
             VALUES (
-                %(id)s, %(tech)s, %(cliente)s, %(data)s, %(chamadas)s, %(aceitas)s,
-                %(recusadas)s, %(abandonadas)s, %(agressividade)s, %(operadores_contratados)s
+                %(id)s, %(cliente)s, %(data)s, %(chamadas)s, %(aceitas)s,
+                %(recusadas)s, %(abandonadas)s, %(agressividade)s, %(operadores_contratados)s, %(rota_cliente)s
             )
-            ON CONFLICT (tech_cliente, equipe, data) DO UPDATE SET
-                id = EXCLUDED.id,
+            ON CONFLICT (id, data) DO UPDATE SET
+                equipe = EXCLUDED.equipe,
                 chamadas = EXCLUDED.chamadas,
                 completas = EXCLUDED.completas,
                 recusadas = EXCLUDED.recusadas,
                 abandonadas = EXCLUDED.abandonadas,
                 agressividade = EXCLUDED.agressividade,
-                operadores_contratados = EXCLUDED.operadores_contratados;
+                operadores_contratados = EXCLUDED.operadores_contratados,
+                rota_cliente = EXCLUDED.rota_cliente;
         """
         self.query_agentes = """
             INSERT INTO dados_discador.chamadas_agente_ipbox (
-                id, tech, equipe, data, nome_agente, chamadas_agente
+                id, equipe, data, nome_agente, chamadas_agente
             )
             VALUES (
-                %(id)s, %(tech)s, %(cliente)s, %(data)s, %(nome_operador)s, %(chamada_aceita)s
+                %(id)s, %(cliente)s, %(data)s, %(nome_operador)s, %(chamada_aceita)s
             )
-            ON CONFLICT (tech, equipe, data, nome_agente) DO UPDATE SET
-                id = EXCLUDED.id,
+            ON CONFLICT (id, data, nome_agente) DO UPDATE SET
+                equipe = EXCLUDED.equipe,
                 chamadas_agente = EXCLUDED.chamadas_agente;
         """
 

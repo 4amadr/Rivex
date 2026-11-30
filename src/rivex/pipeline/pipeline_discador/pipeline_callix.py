@@ -9,7 +9,7 @@ from src.rivex.data_processing.Callix.limpeza_callix import LimpezaCallix
 from src.rivex.database.config_database import conexao_rivex
 from src.rivex.database.database_callix.database_callix import DatabaseCallix
 from src.rivex.database.database_callix.database_callix_clientes import DatabaseClientesCallix
-from src.rivex.domain.registros import ResumoExecucao
+from src.rivex.domain.registros import ResultadoExtracao, ResumoExecucao
 from src.rivex.environments.discadores.Callix.callix import (
     CallixCentralClient,
     CallixClienteCollector,
@@ -118,10 +118,9 @@ class PipelineCallix:
 
         return resultados, falhas
 
-    def executar(self, data: Optional[date] = None) -> ResumoExecucao:
-        if data is not None:
-            self.data_selecionada = data
-
+    def extrair(self, data: date) -> ResultadoExtracao:
+        """Executa a camada de extração do Callix isolando falhas por cliente."""
+        self.data_selecionada = data
         db_settings = self.settings.db if self.settings is not None else None
 
         with conexao_rivex(db_settings) as conn:
@@ -143,7 +142,22 @@ class PipelineCallix:
         )
 
         resultados, falhas = self.coletar_clientes_paralelo(clientes_ativos)
+        return ResultadoExtracao(
+            dados_brutos={
+                "clientes_ativos": clientes_ativos,
+                "resultados": resultados,
+            },
+            falhas_extracao=falhas,
+        )
 
+    def executar(self, data: Optional[date] = None) -> ResumoExecucao:
+        data_ref = data or self.data_selecionada
+        extracao = self.extrair(data_ref)
+        clientes_ativos: list[dict[str, Any]] = extracao.dados_brutos["clientes_ativos"]
+        resultados: list[dict[str, Any]] = extracao.dados_brutos["resultados"]
+        falhas: list[str] = list(extracao.falhas_extracao)
+
+        db_settings = self.settings.db if self.settings is not None else None
         persistidos = 0
         with conexao_rivex(db_settings) as conn:
             db_callix = DatabaseCallix(conexao_compartilhada=conn)
@@ -151,12 +165,14 @@ class PipelineCallix:
                 info = item["cliente_info"]
                 equipe = info["cliente"]
                 try:
-                    cliente_reg, agentes_reg = self.limpeza.empacotar_cliente(
-                        cliente_id=info["id"],
-                        equipe=equipe,
+                    cliente_reg, agentes_reg = self.limpeza.transformar(
+                        {
+                            "cliente_id": info["id"],
+                            "equipe": equipe,
+                            "operadores_contratados": info.get("operadores_contratados", 0),
+                            **item["dados_brutos"],
+                        },
                         data_ref=self.data_selecionada,
-                        dados_brutos=item["dados_brutos"],
-                        operadores_contratados=info.get("operadores_contratados", 0),
                     )
                     db_callix.db_callix(cliente_reg, agentes_reg)
                     persistidos += 1

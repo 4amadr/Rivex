@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from typing import Iterator, Optional
 
 import psycopg2
-from psycopg2 import OperationalError
+from psycopg2 import OperationalError, sql
 from dotenv import load_dotenv
 
 from src.rivex.config.settings import DatabaseSettings
@@ -100,8 +100,13 @@ class DatabaseBase:
         query_tabela_chamadas: str,
         query_tabela_agentes: str,
         migracoes: Optional[list[str]] = None,
+        schema: Optional[str] = "dados_discador",
     ) -> None:
         try:
+            if schema:
+                self.cursor.execute(
+                    sql.SQL("CREATE SCHEMA IF NOT EXISTS {};").format(sql.Identifier(schema))
+                )
             self.cursor.execute(query_tabela_chamadas)
             self.cursor.execute(query_tabela_agentes)
             for sql_migracao in migracoes or []:

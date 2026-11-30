@@ -4,7 +4,6 @@ from typing import Any, Optional
 
 from src.rivex.config.settings import DatabaseSettings
 from src.rivex.database.config_database import ConexaoDatabaseRivex, DatabaseBase
-from src.rivex.database.database_callix.database_callix import _migracao_renomear_para_equipe
 from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
 
 
@@ -38,46 +37,6 @@ class DatabaseVonix:
                 PRIMARY KEY (matricula, data)
             );
         """
-        self.migracoes = [
-            _migracao_renomear_para_equipe("chamadas_cliente_vonix"),
-            "ALTER TABLE dados_discador.chamadas_cliente_vonix ADD COLUMN IF NOT EXISTS id INTEGER;",
-            "ALTER TABLE dados_discador.chamadas_cliente_vonix ADD COLUMN IF NOT EXISTS rota_cliente TEXT;",
-            "ALTER TABLE dados_discador.chamadas_cliente_vonix DROP COLUMN IF EXISTS tech_cliente;",
-            "DELETE FROM dados_discador.chamadas_cliente_vonix WHERE id IS NULL;",
-            "ALTER TABLE dados_discador.chamadas_cliente_vonix ALTER COLUMN id SET NOT NULL;",
-            """
-            DO $$
-            DECLARE
-                pk_name TEXT;
-                pk_def TEXT;
-            BEGIN
-                SELECT conname, pg_get_constraintdef(oid)
-                INTO pk_name, pk_def
-                FROM pg_constraint
-                WHERE conrelid = 'dados_discador.chamadas_cliente_vonix'::regclass
-                  AND contype = 'p'
-                LIMIT 1;
-
-                IF pk_name IS NOT NULL AND pk_def <> 'PRIMARY KEY (id, data)' THEN
-                    EXECUTE format(
-                        'ALTER TABLE dados_discador.chamadas_cliente_vonix DROP CONSTRAINT %I',
-                        pk_name
-                    );
-                    pk_name := NULL;
-                END IF;
-
-                IF pk_name IS NULL THEN
-                    DELETE FROM dados_discador.chamadas_cliente_vonix a
-                    USING dados_discador.chamadas_cliente_vonix b
-                    WHERE a.ctid < b.ctid
-                      AND a.id = b.id
-                      AND a.data = b.data;
-                    ALTER TABLE dados_discador.chamadas_cliente_vonix
-                        ADD PRIMARY KEY (id, data);
-                END IF;
-            END $$;
-            """,
-        ]
         self.query_chamadas = """
             INSERT INTO dados_discador.chamadas_cliente_vonix (
                 id, equipe, data, chamadas, completas,
@@ -119,7 +78,6 @@ class DatabaseVonix:
         self.db.criar_tabelas(
             self.query_criar_tabela_chamadas,
             self.query_criar_tabela_agentes,
-            migracoes=self.migracoes,
         )
 
     def db_vonix(
@@ -135,7 +93,7 @@ class DatabaseVonix:
             else:
                 agentes_dicts.append(
                     {
-                        "matricula": str(agente.id),
+                        "matricula": agente.operador_id or str(agente.id),
                         "id": dados_chamadas.id,
                         "nome_operador": agente.nome_operador,
                         "fila": agente.cliente,

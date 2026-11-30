@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import time
 from typing import Any
 from urllib.parse import urlparse
 
 import requests
 
 from src.rivex.config.settings import CredenciaisCallix
-from src.rivex.domain.exceptions import ErroAutenticacao, ErroConfiguracao
+from src.rivex.domain.exceptions import ErroConfiguracao
 from src.rivex.utils.callix_utils import (
     headers_callix,
     payload_performance_operadores,
@@ -15,7 +14,10 @@ from src.rivex.utils.callix_utils import (
     payload_sub_accounts,
 )
 from src.rivex.utils.logging_config import ExtractLogger
-from src.rivex.utils.requests_utils.requests import HttpRequisitions
+from src.rivex.utils.requests_utils.requests import (
+    HttpRequisitions,
+    validar_e_extrair_json,
+)
 
 
 class GerarUrlCallix:
@@ -45,6 +47,25 @@ class GerarUrlCallix:
         return f"{self.url_base_cliente(cliente_ou_url)}/api/v1/user_performance_reports"
 
 
+def _criar_http_callix(
+    session: requests.Session,
+    retry_429_wait: float,
+    retry_429_max: int,
+) -> HttpRequisitions:
+    backoff_max = max(float(retry_429_wait), 2.0) if retry_429_wait > 0 else 0.0
+    backoff_base = min(2.0, backoff_max) if backoff_max > 0 else 0.0
+    jitter_max = min(2.0, backoff_max) if backoff_max > 0 else 0.0
+    return HttpRequisitions(
+        session=session,
+        servico="callix",
+        timeout=30,
+        max_retries=retry_429_max,
+        backoff_base=backoff_base,
+        backoff_max=backoff_max,
+        jitter_max=jitter_max,
+    )
+
+
 def _get_json_com_retry_429(
     http: HttpRequisitions,
     url: str,
@@ -55,33 +76,12 @@ def _get_json_com_retry_429(
     retry_429_max: int = 5,
     cliente: str | None = None,
 ) -> dict[str, Any]:
-    """Executa GET JSON:API com tratamento de rate limit (HTTP 429) e erros HTTP tipados."""
-    tentativas = 0
-    while True:
-        resp = http.req_get(url=url, headers=headers, payload=params or {})
-        if resp.status_code == 429 and tentativas < retry_429_max:
-            retry_after = resp.headers.get("Retry-After")
-            espera = float(retry_after) if retry_after and retry_after.isdigit() else retry_429_wait
-            tentativas += 1
-            log.log_conf.log_warning(
-                f"HTTP 429 em {url} (tentativa {tentativas}/{retry_429_max}); aguardando {espera}s"
-            )
-            time.sleep(espera)
-            continue
-
-        if resp.status_code in (401, 403):
-            raise ErroAutenticacao(
-                f"Acesso negado (HTTP {resp.status_code}) em {url} "
-                f"(cliente={cliente or 'central'}): token inválido ou revogado."
-            )
-
-        if resp.status_code >= 400:
-            raise RuntimeError(
-                f"Erro HTTP {resp.status_code} ao consultar {url} "
-                f"(cliente={cliente or 'central'}): {(resp.text or '')[:200]}"
-            )
-
-        return resp.json()
+    """Executa GET JSON:API via HttpRequisitions (backoff exponencial + jitter) e valida na camada anti-corrupção."""
+    resp = http.req_get(url=url, headers=headers, payload=params or {})
+    return validar_e_extrair_json(
+        resp,
+        contexto=f"url={url}, cliente={cliente or 'central'}",
+    )
 
 
 class CallixCentralClient:
@@ -97,7 +97,11 @@ class CallixCentralClient:
         self.credenciais = credenciais or CredenciaisCallix()
         self.session = session or requests.Session()
         self.urls = GerarUrlCallix()
-        self.hr = HttpRequisitions(session=self.session, servico="callix", timeout=30)
+        self.hr = _criar_http_callix(
+            session=self.session,
+            retry_429_wait=retry_429_wait,
+            retry_429_max=retry_429_max,
+        )
         self.log = ExtractLogger("callix")
         self.retry_429_wait = retry_429_wait
         self.retry_429_max = retry_429_max
@@ -149,7 +153,11 @@ class CallixClienteCollector:
         self.data = data
         self.session = session or requests.Session()
         self.urls = GerarUrlCallix()
-        self.hr = HttpRequisitions(session=self.session, servico="callix", timeout=30)
+        self.hr = _criar_http_callix(
+            session=self.session,
+            retry_429_wait=retry_429_wait,
+            retry_429_max=retry_429_max,
+        )
         self.log = ExtractLogger("callix")
         self.retry_429_wait = retry_429_wait
         self.retry_429_max = retry_429_max

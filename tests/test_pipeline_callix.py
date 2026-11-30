@@ -80,6 +80,8 @@ class TestCallixCentralECliente:
             mock_get.side_effect = [
                 MagicMock(
                     status_code=200,
+                    headers={"Content-Type": "application/vnd.api+json; charset=utf-8"},
+                    content=b'{"data": [{"id": 1}, {"id": 2}]}',
                     json=lambda: {
                         "data": [{"id": 1}, {"id": 2}],
                         "links": {"next": "/api/v1/sub_accounts?page[offset]=2"},
@@ -87,6 +89,8 @@ class TestCallixCentralECliente:
                 ),
                 MagicMock(
                     status_code=200,
+                    headers={"Content-Type": "application/vnd.api+json; charset=utf-8"},
+                    content=b'{"data": [{"id": 3}]}',
                     json=lambda: {"data": [{"id": 3}], "links": {}},
                 ),
             ]
@@ -100,8 +104,18 @@ class TestCallixCentralECliente:
         coletor = CallixClienteCollector(data="2026-11-27", retry_429_max=0)
         with patch.object(coletor.hr, "req_get") as mock_get:
             mock_get.side_effect = [
-                MagicMock(status_code=200, json=lambda: _sample_dados_brutos()["resumo"]),
-                MagicMock(status_code=200, json=lambda: _sample_dados_brutos()["operadores"]),
+                MagicMock(
+                    status_code=200,
+                    headers={"Content-Type": "application/vnd.api+json"},
+                    content=b'{"data": []}',
+                    json=lambda: _sample_dados_brutos()["resumo"],
+                ),
+                MagicMock(
+                    status_code=200,
+                    headers={"Content-Type": "application/vnd.api+json"},
+                    content=b'{"data": []}',
+                    json=lambda: _sample_dados_brutos()["operadores"],
+                ),
             ]
             dados = coletor.coletar_cliente("https://afsilvacontech.callix.com.br", "tok-123")
 

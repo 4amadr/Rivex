@@ -5,6 +5,7 @@ from datetime import date
 from typing import Any
 
 from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
+from src.rivex.utils.infra_utils.parsers import parse_int_seguro
 from src.rivex.utils.logging_config import TransformLogger
 
 
@@ -44,7 +45,9 @@ class LimpezaCallix:
                     "url": f"https://{equipe}.callix.com.br",
                     "nome_conta": nome,
                     "ativo": ativo,
-                    "operadores_contratados": int(attrs.get("max_simultaneous_web_access") or 0),
+                    "operadores_contratados": parse_int_seguro(
+                        attrs.get("max_simultaneous_web_access"), default=0
+                    ),
                 }
             )
         return contas_limpas
@@ -59,10 +62,10 @@ class LimpezaCallix:
 
         for item in dados:
             attrs = item.get("attributes") or {}
-            total += int(attrs.get("outgoing_count") or 0)
-            aceitas += int(attrs.get("outgoing_completed_count") or 0)
-            recusadas_brutas += int(attrs.get("outgoing_missed_count") or 0)
-            abandonadas += int(attrs.get("outgoing_missed_agents_count") or 0)
+            total += parse_int_seguro(attrs.get("outgoing_count"), default=0)
+            aceitas += parse_int_seguro(attrs.get("outgoing_completed_count"), default=0)
+            recusadas_brutas += parse_int_seguro(attrs.get("outgoing_missed_count"), default=0)
+            abandonadas += parse_int_seguro(attrs.get("outgoing_missed_agents_count"), default=0)
 
         recusadas = max(0, recusadas_brutas - abandonadas)
         return {
@@ -73,32 +76,36 @@ class LimpezaCallix:
         }
 
     def limpar_operadores(self, operadores_json: dict[str, Any]) -> list[dict[str, Any]]:
-        """Extrai e agrega chamadas de campanha atendidas por operador via ``user_performance_reports``."""
+        """Extrai e agrega chamadas de campanha atendidas por ``user_id`` via ``user_performance_reports``."""
         dados = (operadores_json or {}).get("data") or []
         incluidos = (operadores_json or {}).get("included") or []
 
-        mapa_usuarios = {
-            str(u["id"]): (u.get("attributes") or {}).get("name") or "Desconhecido"
+        mapa_usuarios: dict[str, str] = {
+            str(u["id"]).strip(): ((u.get("attributes") or {}).get("name") or "Desconhecido").strip()
+            or "Desconhecido"
             for u in incluidos
-            if u.get("type") == "users" and "id" in u
+            if u.get("type") == "users" and u.get("id") is not None and str(u["id"]).strip()
         }
 
-        totais_por_operador: dict[str, int] = {}
+        totais_por_user_id: dict[str, int] = {}
         for item in dados:
             user_data = ((item.get("relationships") or {}).get("user") or {}).get("data") or {}
-            user_id = str(user_data.get("id") or "")
-            nome = (mapa_usuarios.get(user_id) or "Desconhecido").strip() or "Desconhecido"
+            user_id = str(user_data.get("id") or "").strip()
             attrs = item.get("attributes") or {}
             # Usa campaign_calls para manter paridade exata com campaign_call_summaries
             valor_bruto = attrs.get("campaign_calls")
             if valor_bruto is None:
                 valor_bruto = attrs.get("answered_count")
-            atendidas = int(valor_bruto or 0)
-            totais_por_operador[nome] = totais_por_operador.get(nome, 0) + atendidas
+            atendidas = parse_int_seguro(valor_bruto, default=0)
+            totais_por_user_id[user_id] = totais_por_user_id.get(user_id, 0) + atendidas
 
         return [
-            {"nome_operador": nome, "chamada_aceita": qtd}
-            for nome, qtd in totais_por_operador.items()
+            {
+                "operador_id": uid or None,
+                "nome_operador": mapa_usuarios.get(uid, "Desconhecido"),
+                "chamada_aceita": qtd,
+            }
+            for uid, qtd in totais_por_user_id.items()
         ]
 
     def empacotar_cliente(
@@ -126,7 +133,7 @@ class LimpezaCallix:
             recusadas=metricas["recusadas"],
             abandonadas=metricas["abandonadas"],
             agressividade=0.0,
-            operadores_contratados=operadores_contratados,
+            operadores_contratados=parse_int_seguro(operadores_contratados, default=0),
         )
         self.log.registrar_limpeza_chamadas(cliente_reg)
 
@@ -140,6 +147,7 @@ class LimpezaCallix:
                     data=data_ref,
                     nome_operador="sem agente",
                     chamada_aceita=0,
+                    operador_id=None,
                 )
             ]
         else:
@@ -152,9 +160,26 @@ class LimpezaCallix:
                     data=data_ref,
                     nome_operador=op["nome_operador"],
                     chamada_aceita=op["chamada_aceita"],
+                    operador_id=op["operador_id"],
                 )
                 for op in operadores_limpos
             ]
 
         self.log.registrar_limpeza_agente([a.model_dump() for a in agentes_reg])
         return cliente_reg, agentes_reg
+
+    def transformar(
+        self,
+        dados_brutos: dict[str, Any],
+        data_ref: date,
+    ) -> tuple[ClienteRegistro, list[OperadorRegistro]]:
+        """Contrato canônico ``TransformerProtocol`` para o discador Callix."""
+        return self.empacotar_cliente(
+            cliente_id=dados_brutos["cliente_id"],
+            equipe=dados_brutos["equipe"],
+            data_ref=data_ref,
+            dados_brutos=dados_brutos,
+            operadores_contratados=parse_int_seguro(
+                dados_brutos.get("operadores_contratados"), default=0
+            ),
+        )

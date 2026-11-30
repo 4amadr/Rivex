@@ -5,6 +5,7 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
+from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
 from src.rivex.utils.beautiful_soup_utils.beautiful_soup_utils import (
     extrair_chamadas_automaticas_html,
     extrair_filas_html,
@@ -13,6 +14,7 @@ from src.rivex.utils.beautiful_soup_utils.beautiful_soup_utils import (
     extrair_valor_input_html,
     parsear_html as _parsear_html_bs4,
 )
+from src.rivex.utils.infra_utils.parsers import parse_float_seguro
 
 
 class LimpezaVonix:
@@ -54,10 +56,8 @@ class LimpezaVonix:
     def extrair_agressividade(self, queue_edit_conteudo: Any) -> float:
         """Extrai a agressividade (``dialer_dial_speed``) como ``float``."""
         soup = self._garantir_soup(queue_edit_conteudo)
-        bruto = extrair_valor_input_html(soup, "dialer_dial_speed").replace(",", ".")
-        if not bruto:
-            return 0.0
-        return float(bruto)
+        bruto = extrair_valor_input_html(soup, "dialer_dial_speed")
+        return parse_float_seguro(bruto, default=0.0)
 
     def extrair_rota(self, queue_edit_conteudo: Any) -> str | None:
         """Extrai a rota de saída (``queue_lcr_profile_id``) selecionada."""
@@ -110,19 +110,57 @@ class LimpezaVonix:
         agents_conteudo: Any = None,
         cliente_id: int | None = None,
         data_ref: date | None = None,
-    ) -> dict[str, Any]:
-        """Centraliza a geração do registro silver de um cliente Vonix (sem ``tech``)."""
-        nome_fila = self.extrair_nome_fila(queue_edit_conteudo)
-        return {
-            "id": cliente_id,
-            "equipe": equipe,
-            "nome_fila": nome_fila,
-            "chamadas_automaticas": self.extrair_chamadas_automaticas(
-                calls_conteudo, data_ref=data_ref
-            ),
-            "agressividade": self.extrair_agressividade(queue_edit_conteudo),
-            "operadores_ativos": self.extrair_operadores_ativos(
-                agents_conteudo, nome_fila=nome_fila
-            ),
-            "rota": self.extrair_rota(queue_edit_conteudo),
+    ) -> tuple[ClienteRegistro, list[OperadorRegistro]]:
+        """Instancia e retorna diretamente ``(ClienteRegistro, list[OperadorRegistro])`` para um cliente Vonix."""
+        ref_data = data_ref or date.today()
+        soup_queue = self._garantir_soup(queue_edit_conteudo)
+        nome_fila = self.extrair_nome_fila(soup_queue)
+        agressividade = self.extrair_agressividade(soup_queue)
+        rota = self.extrair_rota(soup_queue)
+        ca = self.extrair_chamadas_automaticas(calls_conteudo, data_ref=ref_data)
+        operadores_ativos = self.extrair_operadores_ativos(agents_conteudo, nome_fila=nome_fila)
+
+        kwargs_cliente: dict[str, Any] = {
+            "discador": "Vonix",
+            "cliente": equipe,
+            "data": ref_data,
+            "chamadas": ca["totais"],
+            "aceitas": ca["aceitas"],
+            "recusadas": ca["recusadas"],
+            "abandonadas": ca["abandonadas"],
+            "agressividade": agressividade,
+            "operadores_contratados": len(operadores_ativos),
+            "rota_cliente": rota,
         }
+        if cliente_id is not None:
+            kwargs_cliente["id"] = cliente_id
+
+        cliente_reg = ClienteRegistro(**kwargs_cliente)
+        operadores_reg = [
+            OperadorRegistro(
+                id=cliente_reg.id,
+                discador="Vonix",
+                cliente=op["fila"] or nome_fila or equipe,
+                data=ref_data,
+                nome_operador=op["nome_operador"],
+                chamada_aceita=0,
+                operador_id=op["matricula"],
+            )
+            for op in operadores_ativos
+        ]
+        return cliente_reg, operadores_reg
+
+    def transformar(
+        self,
+        dados_brutos: dict[str, Any],
+        data_ref: date,
+    ) -> tuple[ClienteRegistro, list[OperadorRegistro]]:
+        """Contrato canônico ``TransformerProtocol`` para o discador Vonix."""
+        return self.gerar_silver_cliente(
+            equipe=dados_brutos["equipe"],
+            queue_edit_conteudo=dados_brutos.get("queue_edit"),
+            calls_conteudo=dados_brutos.get("calls"),
+            agents_conteudo=dados_brutos.get("agents"),
+            cliente_id=dados_brutos.get("cliente_id"),
+            data_ref=data_ref,
+        )

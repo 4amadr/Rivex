@@ -75,6 +75,15 @@ class OperadorRegistro(BaseModel):
     data: date
     nome_operador: str = Field(..., min_length=1)
     chamada_aceita: int = Field(..., ge=0)
+    operador_id: Optional[str] = None
+
+    @field_validator("operador_id", mode="before")
+    @classmethod
+    def _normalizar_operador_id(cls, valor: Any) -> Optional[str]:
+        if valor is None:
+            return None
+        texto = str(valor).strip()
+        return texto or None
 
     @field_validator("cliente", "nome_operador", mode="before")
     @classmethod
@@ -112,6 +121,37 @@ class ResumoExecucao(BaseModel):
     @property
     def teve_falha(self) -> bool:
         return self.erro_fatal is not None or len(self.falhas) > 0
+
+
+class ResultadoExtracao(BaseModel):
+    """Resultado encapsulado da camada de extração com isolamento de falhas por cliente."""
+
+    dados_brutos: dict[str, Any] = Field(default_factory=dict)
+    falhas_extracao: list[str] = Field(default_factory=list)
+
+    @property
+    def teve_falha(self) -> bool:
+        return len(self.falhas_extracao) > 0
+
+
+@runtime_checkable
+class ExtractorProtocol(Protocol):
+    """Contrato mínimo que todo extrator de discador deve implementar."""
+
+    def extrair(self, data: date) -> ResultadoExtracao:
+        ...
+
+
+@runtime_checkable
+class TransformerProtocol(Protocol):
+    """Contrato canônico que todo higienizador/transformador de discador deve implementar."""
+
+    def transformar(
+        self,
+        dados_brutos: dict[str, Any],
+        data_ref: date,
+    ) -> tuple[ClienteRegistro, list[OperadorRegistro]]:
+        ...
 
 
 @runtime_checkable

@@ -7,18 +7,24 @@ from typing import Any, Optional
 from dotenv import load_dotenv
 
 from src.rivex.config.settings import Settings
-from src.rivex.data_processing.IPBox.limpeza_ipbox import LimpezaIpbox
+from src.rivex.data_processing.IPBox.limpeza_ipbox import DadosConfigFila, LimpezaIpbox
 from src.rivex.database.config_database import conexao_rivex
 from src.rivex.database.database_ipbox.database_ipbox import DatabaseIpbox
 from src.rivex.database.database_ipbox.database_ipbox_clientes import DatabaseClientesIpbox
 from src.rivex.database.database_raw.raw_data import raw_ipbox
 from src.rivex.domain.exceptions import ErroAutenticacao
-from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro, ResumoExecucao
+from src.rivex.domain.registros import (
+    ClienteRegistro,
+    OperadorRegistro,
+    ResultadoExtracao,
+    ResumoExecucao,
+)
 from src.rivex.environments.discadores.IPBox.colect_ipbox import (
     ColetaApiIpbox,
     ColetaHtmlIpbox,
     IpboxAuthClient,
 )
+from src.rivex.utils.beautiful_soup_utils.beautiful_soup_utils import parsear_html
 from src.rivex.utils.infra_utils.date_config import DateConfig
 from src.rivex.utils.logging_config import PipelineLogger, TransformLogger
 
@@ -39,15 +45,9 @@ class PipelineIpbox:
         self.senha = ipbox_cfg.password if ipbox_cfg else (os.getenv("IPBOX_PASSWORD") or "")
         self.token = ipbox_cfg.token if ipbox_cfg else (os.getenv("IPBOX_TOKEN") or "")
 
-    def executar(
-        self,
-        data: Optional[date] = None,
-        persistir_raw: bool = True,
-    ) -> ResumoExecucao:
-        data_ref = data or DateConfig.ontem()
-        data_yyyymmdd = DateConfig.data_ipbox(data_ref=data_ref)
-        self.log.inicio("Iniciando pipeline IPBox", data=str(data_ref))
-
+    def extrair(self, data: date) -> ResultadoExtracao:
+        """Executa a extração do IPBox isolando falhas por fila e evitando avanço ao LOAD."""
+        data_yyyymmdd = DateConfig.data_ipbox(data_ref=data)
         auth = IpboxAuthClient(
             url_base=self.url,
             login=self.login,
@@ -57,7 +57,9 @@ class PipelineIpbox:
         falhas: list[str] = []
         filas_ativas: list[dict[str, str]] = []
         html_por_equipe: dict[str, dict[str, str]] = {}
+        configs_por_equipe: dict[str, DadosConfigFila] = {}
         ta1_por_equipe: dict[str, dict[str, Any]] = {}
+        equipes_validas: list[str] = []
         filas_api_json: dict[str, Any] = {}
         pa1_json: dict[str, Any] = {}
         list_fila_html = ""
@@ -71,26 +73,79 @@ class PipelineIpbox:
             coleta_html = ColetaHtmlIpbox(auth)
             coleta_api = ColetaApiIpbox(auth, data_yyyymmdd=data_yyyymmdd)
 
-            html_por_equipe = coleta_html.coletar_por_ids(filas_ativas)
+            list_usuario_html = coleta_html.coletar_usuarios()
             filas_api_json = coleta_api.coletar_filas()
             pa1_json = coleta_api.coletar_agentes()
 
             for fila in filas_ativas:
                 equipe = fila["nome_fila"]
-                edit_html = html_por_equipe[equipe]["edit_fila_html"]
-                operacao = self.limpeza.extrair_operacao_html(edit_html, fallback=equipe)
+                fila_id = fila["id_fila"]
                 try:
-                    ta1_por_equipe[equipe] = coleta_api.coletar_chamadas(operacao)
+                    edit_html = coleta_html.coletar_edit_fila(fila_id)
+                except Exception as erro:
+                    falhas.append(f"{equipe}: erro HTML editFila ({erro})")
+                    self.log.erro("Falha ao coletar HTML da fila IPBox", erro=erro, cliente=equipe)
+                    continue
+
+                html_por_equipe[equipe] = {
+                    "id_fila": fila_id,
+                    "edit_fila_html": edit_html,
+                    "list_usuario_html": list_usuario_html,
+                }
+
+                soup = parsear_html(edit_html)
+                config_fila = self.limpeza.extrair_config_fila(soup, fallback_operacao=equipe)
+                configs_por_equipe[equipe] = config_fila
+
+                try:
+                    ta1_por_equipe[equipe] = coleta_api.coletar_chamadas(config_fila.operacao)
+                    equipes_validas.append(equipe)
                 except Exception as erro:
                     falhas.append(f"{equipe}: erro API getTA1 ({erro})")
-                    ta1_por_equipe[equipe] = {}
+                    self.log.erro("Falha na API getTA1 do IPBox", erro=erro, cliente=equipe)
         finally:
             auth.fechar()
 
-        if persistir_raw:
-            with raw_ipbox() as db_raw:
-                for fila in filas_ativas:
-                    equipe = fila["nome_fila"]
+        return ResultadoExtracao(
+            dados_brutos={
+                "list_fila_html": list_fila_html,
+                "filas_ativas": filas_ativas,
+                "html_por_equipe": html_por_equipe,
+                "configs_por_equipe": configs_por_equipe,
+                "ta1_por_equipe": ta1_por_equipe,
+                "equipes_validas": equipes_validas,
+                "filas_api_json": filas_api_json,
+                "pa1_json": pa1_json,
+            },
+            falhas_extracao=falhas,
+        )
+
+    def executar(
+        self,
+        data: Optional[date] = None,
+        persistir_raw: bool = True,
+    ) -> ResumoExecucao:
+        data_ref = data or DateConfig.ontem()
+        self.log.inicio("Iniciando pipeline IPBox", data=str(data_ref))
+
+        extracao = self.extrair(data_ref)
+        dados = extracao.dados_brutos
+        falhas: list[str] = list(extracao.falhas_extracao)
+        filas_ativas: list[dict[str, str]] = dados["filas_ativas"]
+        html_por_equipe: dict[str, dict[str, str]] = dados["html_por_equipe"]
+        configs_por_equipe: dict[str, DadosConfigFila] = dados["configs_por_equipe"]
+        ta1_por_equipe: dict[str, dict[str, Any]] = dados["ta1_por_equipe"]
+        equipes_validas: list[str] = dados["equipes_validas"]
+        filas_api_json: dict[str, Any] = dados["filas_api_json"]
+        pa1_json: dict[str, Any] = dados["pa1_json"]
+        list_fila_html: str = dados["list_fila_html"]
+
+        db_settings = self.settings.db if self.settings is not None else None
+        persistidos = 0
+        with conexao_rivex(db_settings) as conn:
+            if persistir_raw:
+                db_raw = raw_ipbox(conexao_compartilhada=conn)
+                for equipe in equipes_validas:
                     dados_html = html_por_equipe.get(equipe, {})
                     db_raw.enviar_html_raw(
                         equipe=equipe,
@@ -107,26 +162,21 @@ class PipelineIpbox:
                         data_coleta=data_ref,
                     )
 
-        persistidos = 0
-        db_settings = self.settings.db if self.settings is not None else None
-        with conexao_rivex(db_settings) as conn:
             db_clientes = DatabaseClientesIpbox(conexao_compartilhada=conn)
             db_ipbox = DatabaseIpbox(conexao_compartilhada=conn)
 
-            for fila in filas_ativas:
-                equipe = fila["nome_fila"]
+            for equipe in equipes_validas:
                 try:
                     cliente_id = db_clientes.garantir_id_cliente(equipe, nome_fila=equipe)
-                    dados_cliente: ClienteRegistro = self.limpeza.empacotar_cliente(
-                        cliente_id=cliente_id,
-                        equipe=equipe,
-                        data_ref=data_ref,
-                        chamadas_json=ta1_por_equipe.get(equipe),
-                        edit_fila_html=html_por_equipe.get(equipe, {}).get("edit_fila_html"),
-                    )
-                    agentes: list[OperadorRegistro] = self.limpeza.extrair_agentes_json(
-                        agentes_json=pa1_json,
-                        cliente_reg=dados_cliente,
+                    dados_cliente, agentes = self.limpeza.transformar(
+                        {
+                            "cliente_id": cliente_id,
+                            "equipe": equipe,
+                            "chamadas_json": ta1_por_equipe[equipe],
+                            "config_fila": configs_por_equipe[equipe],
+                            "agentes_json": pa1_json,
+                            "filas_ativas_normalizadas": self.limpeza.filas_ativas_normalizadas,
+                        },
                         data_ref=data_ref,
                     )
                     self.transform_log.registrar_limpeza_chamadas(dados_cliente)

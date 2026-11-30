@@ -74,6 +74,7 @@ def main() -> int:
     cronometro = CronometroPipelines()
 
     houve_falha_critica = False
+    status_pipelines: dict[str, str] = {}
     for nome in alvos:
         pipeline_cls = PIPELINES[nome]
         try:
@@ -83,8 +84,12 @@ def main() -> int:
                 resumo.total > 0 and resumo.persistidos == 0
             ):
                 houve_falha_critica = True
+                status_pipelines[nome] = "falha"
+            else:
+                status_pipelines[nome] = "sucesso"
         except Exception as error:
             houve_falha_critica = True
+            status_pipelines[nome] = "falha"
             log.erro("Erro durante a execução da pipeline", erro=error, alvo=nome)
             continue
 
@@ -103,6 +108,7 @@ def main() -> int:
             enviar_desempenho_pipeline(
                 data_ref=data_ref,
                 tempos_pipelines=tempos,
+                status_pipelines=status_pipelines,
                 total=total_segundos,
                 db_settings=db_settings,
             )

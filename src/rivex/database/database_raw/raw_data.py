@@ -8,24 +8,42 @@ from typing import Any, Optional
 import psycopg2
 from dotenv import load_dotenv
 
+from src.rivex.config.settings import DatabaseSettings
+
+
+def _abrir_conexao_raw(db_settings: Optional[DatabaseSettings] = None):
+    if db_settings is not None:
+        return psycopg2.connect(
+            host=db_settings.host,
+            database=db_settings.database,
+            user=db_settings.user,
+            password=db_settings.password,
+            port=db_settings.port,
+        )
+    load_dotenv()
+    return psycopg2.connect(
+        host=os.getenv("HOST_DB"),
+        database=os.getenv("DATABASE_CONTECH"),
+        user=os.getenv("USER_DB"),
+        password=os.getenv("SENHA_DB"),
+        port=os.getenv("PORT_DB") or 5432,
+    )
+
 
 class raw_vonix:
     """Persiste os dados raw (HTML bruto) do Vonix no schema ``dados_raw``."""
 
-    def __init__(self, conexao_compartilhada: Optional[Any] = None) -> None:
+    def __init__(
+        self,
+        conexao_compartilhada: Optional[Any] = None,
+        db_settings: Optional[DatabaseSettings] = None,
+    ) -> None:
         self._possui_conexao = conexao_compartilhada is None
         if conexao_compartilhada is not None:
             self.conexao = conexao_compartilhada.conexao
             self.cursor = conexao_compartilhada.cursor
         else:
-            load_dotenv()
-            self.conexao = psycopg2.connect(
-                host=os.getenv("HOST_DB"),
-                database=os.getenv("DATABASE_CONTECH"),
-                user=os.getenv("USER_DB"),
-                password=os.getenv("SENHA_DB"),
-                port=os.getenv("PORT_DB") or 5432,
-            )
+            self.conexao = _abrir_conexao_raw(db_settings)
             self.cursor = self.conexao.cursor()
 
         self._criar_tabelas()
@@ -194,20 +212,17 @@ class raw_vonix:
 class raw_ipbox:
     """Persiste dados raw HTML e JSON do IPBox em ``dados_raw.html_ipbox`` e ``dados_raw.json_ipbox``."""
 
-    def __init__(self, conexao_compartilhada: Optional[Any] = None) -> None:
+    def __init__(
+        self,
+        conexao_compartilhada: Optional[Any] = None,
+        db_settings: Optional[DatabaseSettings] = None,
+    ) -> None:
         self._possui_conexao = conexao_compartilhada is None
         if conexao_compartilhada is not None:
             self.conexao = conexao_compartilhada.conexao
             self.cursor = conexao_compartilhada.cursor
         else:
-            load_dotenv()
-            self.conexao = psycopg2.connect(
-                host=os.getenv("HOST_DB"),
-                database=os.getenv("DATABASE_CONTECH"),
-                user=os.getenv("USER_DB"),
-                password=os.getenv("SENHA_DB"),
-                port=os.getenv("PORT_DB") or 5432,
-            )
+            self.conexao = _abrir_conexao_raw(db_settings)
             self.cursor = self.conexao.cursor()
 
         self._criar_tabelas()
@@ -224,7 +239,8 @@ class raw_ipbox:
         if conteudo is None:
             return None
         if isinstance(conteudo, str):
-            return conteudo
+            limpo = conteudo.strip()
+            return limpo or None
         return json.dumps(conteudo, ensure_ascii=False)
 
     def _executar(self, query: str, params: tuple[Any, ...] | None = None) -> None:

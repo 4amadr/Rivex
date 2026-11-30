@@ -6,6 +6,8 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
+from src.rivex.utils.infra_utils.parsers import parse_int_seguro
+
 
 def parsear_html(conteudo: Any) -> BeautifulSoup:
     """Converte uma resposta HTTP ou string HTML em um objeto BeautifulSoup."""
@@ -59,12 +61,7 @@ def extrair_opcao_selecionada_html(soup: BeautifulSoup, select_id: str) -> str:
 
 def _extrair_inteiro_celula(texto: str) -> int:
     """Extrai a quantidade inteira de células como ``'17297'`` ou ``'5.50% 952'``."""
-    limpo = (texto or "").strip()
-    if not limpo:
-        return 0
-    tokens = limpo.split()
-    ultimo = re.sub(r"[^\d]", "", tokens[-1])
-    return int(ultimo) if ultimo else 0
+    return parse_int_seguro(texto, default=0)
 
 
 def extrair_chamadas_automaticas_html(

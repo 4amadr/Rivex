@@ -1,14 +1,18 @@
+from __future__ import annotations
+
 from src.rivex.config.settings import CredenciaisVonix
 
-load_vonix = CredenciaisVonix()
 
-
-def payload_de_login(token: str) -> dict[str, str | None]:
+def payload_de_login(
+    token: str,
+    credenciais: CredenciaisVonix | None = None,
+) -> dict[str, str | None]:
+    creds = credenciais or CredenciaisVonix()
     return {
         "authenticity_token": token,
         "return_to": "",
-        "username": load_vonix.usuario,
-        "password": load_vonix.senha,
+        "username": creds.usuario,
+        "password": creds.senha,
         "commit": "Entrar",
     }
 

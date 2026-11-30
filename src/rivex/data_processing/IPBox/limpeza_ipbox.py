@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import date
 from html import unescape
 from typing import Any
@@ -13,6 +14,17 @@ from src.rivex.utils.beautiful_soup_utils.beautiful_soup_utils import (
     extrair_opcao_selecionada_html,
     parsear_html,
 )
+from src.rivex.utils.infra_utils.parsers import parse_float_seguro, parse_int_seguro
+
+
+@dataclass(frozen=True)
+class DadosConfigFila:
+    """Value Object imutável com os dados consolidados da configuração de uma fila IPBox."""
+
+    operacao: str
+    agressividade: float
+    rota: str | None
+    operadores: tuple[str, ...]
 
 
 def limpar_nome_cliente(nome: str) -> str:
@@ -26,8 +38,28 @@ def normalizar_nome_comparacao(nome: str) -> str:
 
 
 class LimpezaIpbox:
+    def __init__(self) -> None:
+        self.filas_ativas_normalizadas: dict[str, str] = {}
+
     def _soup(self, conteudo: Any) -> BeautifulSoup:
         return conteudo if isinstance(conteudo, BeautifulSoup) else parsear_html(conteudo)
+
+    def construir_mapa_filas_normalizadas(
+        self,
+        filas: list[dict[str, str]] | list[str],
+    ) -> dict[str, str]:
+        """Constrói mapa em memória ``{nome_normalizado: nome_original}`` para busca O(1)."""
+        mapa: dict[str, str] = {}
+        for item in filas:
+            nome = item.get("nome_fila", "") if isinstance(item, dict) else str(item)
+            nome_limpo = (nome or "").strip()
+            if not nome_limpo:
+                continue
+            chave = normalizar_nome_comparacao(limpar_nome_cliente(nome_limpo))
+            if chave:
+                mapa[chave] = nome_limpo
+        self.filas_ativas_normalizadas = mapa
+        return mapa
 
     def filtrar_filas_ativas(self, filas: list[dict[str, str]]) -> list[dict[str, str]]:
         ativas: list[dict[str, str]] = []
@@ -37,6 +69,7 @@ class LimpezaIpbox:
             if not nome or "teste" in nome_lower or nome_lower == "disponivel":
                 continue
             ativas.append({"id_fila": fila["id_fila"], "nome_fila": nome})
+        self.construir_mapa_filas_normalizadas(ativas)
         return ativas
 
     def extrair_operacao_html(self, edit_fila_html: Any, fallback: str = "") -> str:
@@ -52,8 +85,8 @@ class LimpezaIpbox:
 
     def extrair_agressividade_html(self, edit_fila_html: Any) -> float:
         soup = self._soup(edit_fila_html)
-        valor = extrair_opcao_selecionada_html(soup, "obj_fila_valor_overdial").replace(",", ".")
-        return float(valor) if valor else 0.0
+        valor = extrair_opcao_selecionada_html(soup, "obj_fila_valor_overdial")
+        return parse_float_seguro(valor, default=0.0)
 
     def extrair_rota_html(self, edit_fila_html: Any) -> str | None:
         soup = self._soup(edit_fila_html)
@@ -74,16 +107,30 @@ class LimpezaIpbox:
                     operadores.append(colunas[0].get_text(strip=True))
         return list(dict.fromkeys(operadores))
 
+    def extrair_config_fila(
+        self,
+        edit_fila_soup: BeautifulSoup | Any,
+        fallback_operacao: str = "",
+    ) -> DadosConfigFila:
+        """Consolida operação, agressividade, rota e operadores a partir de um único BeautifulSoup."""
+        soup = self._soup(edit_fila_soup)
+        return DadosConfigFila(
+            operacao=self.extrair_operacao_html(soup, fallback=fallback_operacao),
+            agressividade=self.extrair_agressividade_html(soup),
+            rota=self.extrair_rota_html(soup),
+            operadores=tuple(self.extrair_operadores_html(soup)),
+        )
+
     def extrair_chamadas_json(self, chamadas_json: dict[str, Any] | None) -> dict[str, int]:
         resultado = (chamadas_json or {}).get("data", {}).get("resultado", {})
-        ocupado = int(resultado.get("OCUPADO", {}).get("qtd", 0) or 0)
-        sem_resposta = int(resultado.get("SEM_RESPOSTA", {}).get("qtd", 0) or 0)
-        desconhecido = int(resultado.get("DESCONHECIDO", {}).get("qtd", 0) or 0)
+        ocupado = parse_int_seguro(resultado.get("OCUPADO", {}).get("qtd"), default=0)
+        sem_resposta = parse_int_seguro(resultado.get("SEM_RESPOSTA", {}).get("qtd"), default=0)
+        desconhecido = parse_int_seguro(resultado.get("DESCONHECIDO", {}).get("qtd"), default=0)
         return {
-            "totais": int(resultado.get("total", {}).get("qtd", 0) or 0),
-            "aceitas": int(resultado.get("ATENDIDO", {}).get("qtd", 0) or 0),
+            "totais": parse_int_seguro(resultado.get("total", {}).get("qtd"), default=0),
+            "aceitas": parse_int_seguro(resultado.get("ATENDIDO", {}).get("qtd"), default=0),
             "recusadas": ocupado + sem_resposta + desconhecido,
-            "abandonadas": int(resultado.get("CONGESTIONADO", {}).get("qtd", 0) or 0),
+            "abandonadas": parse_int_seguro(resultado.get("CONGESTIONADO", {}).get("qtd"), default=0),
         }
 
     def extrair_agentes_json(
@@ -91,9 +138,19 @@ class LimpezaIpbox:
         agentes_json: dict[str, Any] | None,
         cliente_reg: ClienteRegistro,
         data_ref: date,
+        filas_ativas_normalizadas: dict[str, str] | set[str] | None = None,
     ) -> list[OperadorRegistro]:
         cliente_norm = normalizar_nome_comparacao(limpar_nome_cliente(cliente_reg.cliente))
+        mapa_filas = (
+            filas_ativas_normalizadas
+            if filas_ativas_normalizadas is not None
+            else (self.filas_ativas_normalizadas or {cliente_norm: cliente_reg.cliente})
+        )
+        if cliente_norm not in mapa_filas:
+            return []
+
         registros: list[OperadorRegistro] = []
+        cache_times_norm: dict[str, str] = {}
 
         for agente in (agentes_json or {}).get("data", []):
             nome_agente = (agente.get("agente") or "").strip()
@@ -102,11 +159,26 @@ class LimpezaIpbox:
             times = agente.get("times") or []
             if not times:
                 continue
-            if normalizar_nome_comparacao(limpar_nome_cliente(times[0])) != cliente_norm:
+
+            pertence_ao_cliente = False
+            for fila_agente in times:
+                if not fila_agente:
+                    continue
+                chave_bruta = str(fila_agente)
+                fila_norm = cache_times_norm.get(chave_bruta)
+                if fila_norm is None:
+                    fila_norm = normalizar_nome_comparacao(limpar_nome_cliente(chave_bruta))
+                    cache_times_norm[chave_bruta] = fila_norm
+                if fila_norm in mapa_filas and fila_norm == cliente_norm:
+                    pertence_ao_cliente = True
+                    break
+
+            if not pertence_ao_cliente:
                 continue
 
-            atendimentos = agente.get("atendimentos")
-            qtd = 0 if atendimentos in (None, "-") else int(atendimentos)
+            qtd = parse_int_seguro(agente.get("atendimentos"), default=0)
+            operador_id_bruto = agente.get("id") or agente.get("codigo")
+            operador_id = str(operador_id_bruto).strip() if operador_id_bruto is not None else None
             registros.append(
                 OperadorRegistro(
                     id=cliente_reg.id,
@@ -115,6 +187,7 @@ class LimpezaIpbox:
                     data=data_ref,
                     nome_operador=nome_agente,
                     chamada_aceita=qtd,
+                    operador_id=operador_id or None,
                 )
             )
 
@@ -126,10 +199,15 @@ class LimpezaIpbox:
         equipe: str,
         data_ref: date,
         chamadas_json: dict[str, Any] | None,
-        edit_fila_html: Any,
+        edit_fila_html: Any = None,
+        config_fila: DadosConfigFila | None = None,
     ) -> ClienteRegistro:
         chamadas = self.extrair_chamadas_json(chamadas_json)
-        operadores = self.extrair_operadores_html(edit_fila_html)
+        config = (
+            config_fila
+            if config_fila is not None
+            else self.extrair_config_fila(self._soup(edit_fila_html), fallback_operacao=equipe)
+        )
         return ClienteRegistro(
             id=cliente_id,
             discador="IPBox",
@@ -139,7 +217,29 @@ class LimpezaIpbox:
             aceitas=chamadas["aceitas"],
             recusadas=chamadas["recusadas"],
             abandonadas=chamadas["abandonadas"],
-            agressividade=self.extrair_agressividade_html(edit_fila_html),
-            operadores_contratados=len(operadores),
-            rota_cliente=self.extrair_rota_html(edit_fila_html),
+            agressividade=config.agressividade,
+            operadores_contratados=len(config.operadores),
+            rota_cliente=config.rota,
         )
+
+    def transformar(
+        self,
+        dados_brutos: dict[str, Any],
+        data_ref: date,
+    ) -> tuple[ClienteRegistro, list[OperadorRegistro]]:
+        """Contrato canônico ``TransformerProtocol`` para o discador IPBox."""
+        cliente_reg = self.empacotar_cliente(
+            cliente_id=dados_brutos["cliente_id"],
+            equipe=dados_brutos["equipe"],
+            data_ref=data_ref,
+            chamadas_json=dados_brutos.get("chamadas_json"),
+            edit_fila_html=dados_brutos.get("edit_fila_html"),
+            config_fila=dados_brutos.get("config_fila"),
+        )
+        agentes = self.extrair_agentes_json(
+            agentes_json=dados_brutos.get("agentes_json"),
+            cliente_reg=cliente_reg,
+            data_ref=data_ref,
+            filas_ativas_normalizadas=dados_brutos.get("filas_ativas_normalizadas"),
+        )
+        return cliente_reg, agentes

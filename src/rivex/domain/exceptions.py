@@ -8,3 +8,7 @@ class ErroConfiguracao(RivexError):
 
 class ErroAutenticacao(RivexError):
     """Erro de autenticação nos serviços externos."""
+
+
+class ErroValidacaoResposta(RivexError):
+    """Erro da camada anti-corrupção ao validar resposta HTTP de serviços externos."""

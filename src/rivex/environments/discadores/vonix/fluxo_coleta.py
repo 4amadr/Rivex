@@ -8,7 +8,10 @@ from src.rivex.environments.discadores.vonix.payloads_vonix import (
     payload_de_login,
 )
 from src.rivex.utils.beautiful_soup_utils.login_parser import get_token_login_vonix
-from src.rivex.utils.requests_utils.requests import HttpRequisitions
+from src.rivex.utils.requests_utils.requests import (
+    HttpRequisitions,
+    validar_resposta_http,
+)
 
 
 class GerarUrlVonix:
@@ -59,23 +62,27 @@ class ConfigVonix:
             headers=headers(),
             payload={},
         )
+        validar_resposta_http(resp_login, tipo_esperado="html", contexto=f"url={self.url._url_login()}")
         token = get_token_login_vonix(resp_login)
         resp_post = self.http_requisitions.req_post(
             url=self.url._url_login(),
             headers=headers(),
             payload=payload_de_login(token=token),
         )
+        validar_resposta_http(resp_post, tipo_esperado="html", contexto=f"url={self.url._url_login()}")
         self._autenticado = True
         self._authenticity_token = self._extrair_csrf_token(resp_post) or token
 
     def fluxo_fila(self) -> requests.Response:
         if not self._autenticado:
             self.autenticar()
+        url = self.url._url_get_filas()
         resp = self.http_requisitions.req_get(
-            url=self.url._url_get_filas(),
+            url=url,
             headers=headers(),
             payload={},
         )
+        validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
         self._authenticity_token = self._extrair_csrf_token(resp) or self._authenticity_token
         return resp
 
@@ -89,11 +96,13 @@ class GetDadosVonix:
         self.http_requisitions = self.config_vonix.http_requisitions
 
     def _get_agentes_ativos(self, equipe: str | None = None) -> requests.Response:
-        return self.http_requisitions.req_get(
-            url=self.url._url_get_agentes_ativos(equipe),
+        url = self.url._url_get_agentes_ativos(equipe)
+        resp = self.http_requisitions.req_get(
+            url=url,
             headers=headers(),
             payload={},
         )
+        return validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
 
     def coletar_operadores_ativos(self, equipe: str | None = None) -> requests.Response:
         """Coleta o HTML de operadores ativos do Vonix (``/admin/agents``)."""
@@ -102,11 +111,13 @@ class GetDadosVonix:
         return self._get_agentes_ativos(equipe)
 
     def _get_desempenho(self, equipe: str) -> requests.Response:
-        return self.http_requisitions.req_get(
-            url=self.url._url_get_desempenho(equipe),
+        url = self.url._url_get_desempenho(equipe)
+        resp = self.http_requisitions.req_get(
+            url=url,
             headers=headers(),
             payload={},
         )
+        return validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
 
     def _get_chamadas(self, equipe: str | None = None) -> requests.Response:
         if equipe:
@@ -116,8 +127,9 @@ class GetDadosVonix:
             post_headers["Content-Type"] = "application/x-www-form-urlencoded"
             post_headers["Referer"] = self.url._url_get_chamadas()
             post_headers["Origin"] = self.url_base
-            return self.http_requisitions.req_post(
-                url=self.url._url_set_show_queue(),
+            url = self.url._url_set_show_queue()
+            resp = self.http_requisitions.req_post(
+                url=url,
                 headers=post_headers,
                 payload=[
                     ("authenticity_token", self.config_vonix._authenticity_token or ""),
@@ -125,11 +137,14 @@ class GetDadosVonix:
                     ("queue_id[]", equipe),
                 ],
             )
-        return self.http_requisitions.req_get(
-            url=self.url._url_get_chamadas(),
+            return validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
+        url = self.url._url_get_chamadas()
+        resp = self.http_requisitions.req_get(
+            url=url,
             headers=headers(),
             payload={},
         )
+        return validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
 
     def get_dados(self, equipe: str) -> dict[str, requests.Response]:
         if not self.config_vonix._autenticado:

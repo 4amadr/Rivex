@@ -16,7 +16,11 @@ from src.rivex.environments.discadores.IPBox.payloads_ipbox import (
     payload_api_periodo,
     payload_login_ipbox,
 )
-from src.rivex.utils.requests_utils.requests import HttpRequisitions
+from src.rivex.utils.requests_utils.requests import (
+    HttpRequisitions,
+    validar_e_extrair_json,
+    validar_resposta_http,
+)
 
 
 class UrlIpbox:
@@ -85,7 +89,7 @@ class IpboxAuthClient:
         )
         if "autenticacao.php" in (resposta.url or "").lower():
             raise ErroAutenticacao("Sessão IPBox expirada ou não autenticada.")
-        return resposta
+        return validar_resposta_http(resposta, tipo_esperado="html", contexto=f"url={url}")
 
     def req_api(self, url: str, payload: dict[str, Any] | None = None) -> requests.Response:
         return self.http.req_post(
@@ -154,18 +158,25 @@ class ColetaApiIpbox:
         self.data_yyyymmdd = data_yyyymmdd
 
     def coletar_filas(self) -> dict[str, Any]:
-        return self.auth.req_api(self.urls.api_get_filas(), payload={}).json()
+        url = self.urls.api_get_filas()
+        resposta = self.auth.req_api(url, payload={})
+        return validar_e_extrair_json(resposta, contexto=f"url={url}, endpoint=getFilas")
 
     def coletar_chamadas(self, operacao: str) -> dict[str, Any]:
+        url = self.urls.api_get_ta1()
         resposta = self.auth.req_api(
-            self.urls.api_get_ta1(),
+            url,
             payload=payload_api_chamadas(self.data_yyyymmdd, operacao),
         )
-        return resposta.json()
+        return validar_e_extrair_json(
+            resposta,
+            contexto=f"url={url}, endpoint=getTA1, operacao={operacao}",
+        )
 
     def coletar_agentes(self) -> dict[str, Any]:
+        url = self.urls.api_get_pa1()
         resposta = self.auth.req_api(
-            self.urls.api_get_pa1(),
+            url,
             payload=payload_api_periodo(self.data_yyyymmdd),
         )
-        return resposta.json()
+        return validar_e_extrair_json(resposta, contexto=f"url={url}, endpoint=getPA1")

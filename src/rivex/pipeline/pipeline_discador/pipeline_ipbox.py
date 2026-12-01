@@ -14,8 +14,6 @@ from src.rivex.database.database_ipbox.database_ipbox_clientes import DatabaseCl
 from src.rivex.database.database_raw.raw_data import raw_ipbox
 from src.rivex.domain.exceptions import ErroAutenticacao
 from src.rivex.domain.registros import (
-    ClienteRegistro,
-    OperadorRegistro,
     ResultadoExtracao,
     ResumoExecucao,
 )

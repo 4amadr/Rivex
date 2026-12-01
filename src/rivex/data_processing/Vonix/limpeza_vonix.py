@@ -19,18 +19,16 @@ from src.rivex.utils.infra_utils.parsers import parse_float_seguro
 
 class LimpezaVonix:
     def parsear_html(self, conteudo: Any) -> BeautifulSoup:
-        """1 - Parseia a resposta ou string para BeautifulSoup."""
         return _parsear_html_bs4(conteudo)
 
     def _garantir_soup(self, conteudo: Any) -> BeautifulSoup:
         return conteudo if isinstance(conteudo, BeautifulSoup) else self.parsear_html(conteudo)
 
     def listar_filas(self, conteudo: Any) -> list[dict[str, str]]:
-        """2 - Retorna a lista completa de filas extraídas do HTML."""
         return extrair_filas_html(self._garantir_soup(conteudo))
 
     def filtrar_filas_disponiveis(self, conteudo: Any) -> list[str]:
-        """3 - Retorna apenas os IDs das filas disponíveis (sem manuais e sem ZzDisponivel/ZzInativado)."""
+        """Retorna IDs das filas disponíveis, excluindo manuais e prefixo Zz."""
         filas = self.listar_filas(conteudo)
         disponiveis: list[str] = []
 

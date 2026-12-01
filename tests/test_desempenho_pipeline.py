@@ -91,7 +91,7 @@ def test_database_desempenho_modelo_vertical_faz_upsert_sem_alter_table():
         total=20.75,
     )
 
-    assert fake_conn.commit.call_count == 2  # garantir_estrutura + upsert vertical
+    assert fake_conn.commit.call_count == 2
     executados = [str(c.args[0]) for c in fake_cursor.execute.call_args_list]
     assert not any("ALTER TABLE" in q for q in executados)
     assert any("PRIMARY KEY (data, pipeline_nome)" in q for q in executados)

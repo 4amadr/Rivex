@@ -66,22 +66,63 @@ def _criar_http_callix(
     )
 
 
-def _get_json_com_retry_429(
+def _get_json_validado(
     http: HttpRequisitions,
     url: str,
     headers: dict[str, str],
     params: dict[str, Any] | None,
-    log: ExtractLogger,
-    retry_429_wait: float = 60.0,
-    retry_429_max: int = 5,
     cliente: str | None = None,
 ) -> dict[str, Any]:
-    """Executa GET JSON:API via HttpRequisitions (backoff exponencial + jitter) e valida na camada anti-corrupção."""
     resp = http.req_get(url=url, headers=headers, payload=params or {})
     return validar_e_extrair_json(
         resp,
         contexto=f"url={url}, cliente={cliente or 'central'}",
     )
+
+
+def validar_token_callix(
+    url_ou_cliente: str,
+    token: str,
+    data_str: str | None = None,
+    session: requests.Session | None = None,
+    timeout: int = 15,
+) -> bool:
+    """Valida um Bearer token Callix ao vivo contra ``/api/v1/campaign_call_summaries``."""
+    token_limpo = (token or "").strip()
+    if not token_limpo:
+        raise ValueError("Token Callix não pode ser vazio.")
+
+    from src.rivex.utils.infra_utils.date_config import DateConfig
+
+    data_ref = data_str or DateConfig.ontem().strftime("%Y-%m-%d")
+    urls = GerarUrlCallix()
+    url = urls.url_campaign_call_summaries(url_ou_cliente)
+    cliente_nome = urls.url_base_cliente(url_ou_cliente)
+    possui_session = session is None
+    sess = session or requests.Session()
+    try:
+        http = HttpRequisitions(
+            session=sess,
+            servico="callix",
+            timeout=timeout,
+            max_retries=1,
+            backoff_base=1.0,
+            backoff_max=5.0,
+            jitter_max=0.5,
+        )
+        params = payload_resumo_campanha(data_ref)
+        params["page[limit]"] = 1
+        _get_json_validado(
+            http=http,
+            url=url,
+            headers=headers_callix(token_limpo),
+            params=params,
+            cliente=cliente_nome,
+        )
+        return True
+    finally:
+        if possui_session:
+            sess.close()
 
 
 class CallixCentralClient:
@@ -120,14 +161,11 @@ class CallixCentralClient:
         paginas = 0
 
         while paginas < max_paginas:
-            payload = _get_json_com_retry_429(
+            payload = _get_json_validado(
                 http=self.hr,
                 url=url_base,
                 headers=headers,
                 params=payload_sub_accounts(limit=limit, offset=offset),
-                log=self.log,
-                retry_429_wait=self.retry_429_wait,
-                retry_429_max=self.retry_429_max,
             )
             lote = payload.get("data") or []
             contas.extend(lote)
@@ -177,14 +215,11 @@ class CallixClienteCollector:
         paginas = 0
 
         while paginas < max_paginas:
-            pagina = _get_json_com_retry_429(
+            pagina = _get_json_validado(
                 http=self.hr,
                 url=url,
                 headers=headers,
                 params=payload_performance_operadores(self.data, limit=limit, offset=offset),
-                log=self.log,
-                retry_429_wait=self.retry_429_wait,
-                retry_429_max=self.retry_429_max,
                 cliente=cliente_nome,
             )
             lote = pagina.get("data") or []
@@ -203,14 +238,11 @@ class CallixClienteCollector:
         headers = headers_callix(token)
         cliente_nome = self.urls.url_base_cliente(url_ou_cliente)
 
-        resumo = _get_json_com_retry_429(
+        resumo = _get_json_validado(
             http=self.hr,
             url=self.urls.url_campaign_call_summaries(url_ou_cliente),
             headers=headers,
             params=payload_resumo_campanha(self.data),
-            log=self.log,
-            retry_429_wait=self.retry_429_wait,
-            retry_429_max=self.retry_429_max,
             cliente=cliente_nome,
         )
         operadores = self._paginar_operadores(url_ou_cliente, headers, cliente_nome)

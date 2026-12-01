@@ -248,7 +248,6 @@ class TestRawDataEClientesLoad:
         assert issubclass(DatabaseClientesIpbox, RepositorioCatalogoClientes)
         assert issubclass(DatabaseClientesVonix, RepositorioCatalogoClientes)
 
-        # Quando a coluna id não existe, falha defensivamente antes de recriar a view
         conn_sem_id = _fake_db_conn()
         conn_sem_id.cursor.fetchone.return_value = None
         with pytest.raises(RuntimeError, match="Coluna 'id' ausente em clientes.clientes_vonix"):
@@ -256,7 +255,6 @@ class TestRawDataEClientesLoad:
         conn_sem_id.conexao.rollback.assert_called_once()
         conn_sem_id.conexao.commit.assert_not_called()
 
-        # Quando a coluna id existe, cria view e garante ID determinístico
         conn.cursor.fetchone.side_effect = [(1,), (100042,)]
         repo = RepositorioCatalogoClientes(
             discador="vonix",
@@ -333,7 +331,6 @@ class TestPipelineVonixLoadIsolation:
         ):
             resumo = pipeline.executar(data=date(2026, 11, 27), persistir_raw=True)
 
-        # Mesma conexão física injetada em raw_vonix, catálogo e repositório operacional
         cls_raw.assert_called_once_with(conexao_compartilhada=shared_conn)
         cls_clientes.assert_called_once_with(conexao_compartilhada=shared_conn)
         cls_vonix.assert_called_once_with(conexao_compartilhada=shared_conn)

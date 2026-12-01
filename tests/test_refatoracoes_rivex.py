@@ -334,7 +334,6 @@ class TestIsolamentoDeFalhasNoLoad:
         assert mock_db_ipbox.db_ipbox.call_count == 1
         cliente_persistido = mock_db_ipbox.db_ipbox.call_args.args[0]
         assert cliente_persistido.cliente == "EquipeOk"
-        # BeautifulSoup instanciado exatamente 1 vez por fila (2 filas = 2 parses)
         assert spy_parsear.call_count == 2
 
 

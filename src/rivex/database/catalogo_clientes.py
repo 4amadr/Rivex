@@ -265,6 +265,93 @@ class RepositorioCatalogoClientes:
             self.load_log.registrar_erro_db(f"listar_ativos_sem_token_{self.discador}", erro)
             raise
 
+    def listar_pendentes_sem_token(self) -> list[dict[str, Any]]:
+        """Retorna clientes ativos sem token com metadados seguros (sem expor segredos)."""
+        query = sql.SQL(
+            """
+            SELECT id, equipe, url
+            FROM {tabela}
+            WHERE ativo = TRUE
+              AND (token IS NULL OR BTRIM(token) = '')
+            ORDER BY equipe;
+            """
+        ).format(tabela=self._ident_tabela)
+        try:
+            self.cursor.execute(query)
+            return [
+                {
+                    "id": int(cliente_id),
+                    "equipe": equipe,
+                    "url": url,
+                    "token_status": "missing",
+                }
+                for cliente_id, equipe, url in self.cursor.fetchall()
+            ]
+        except Exception as erro:
+            self.conexao.rollback()
+            self.load_log.registrar_erro_db(f"listar_pendentes_sem_token_{self.discador}", erro)
+            raise
+
+    def obter_cliente_por_equipe(self, equipe: str) -> Optional[dict[str, Any]]:
+        """Busca metadados básicos de uma equipe no catálogo (sem retornar o token)."""
+        equipe_norm = (equipe or "").strip()
+        if not equipe_norm:
+            return None
+        query = sql.SQL(
+            """
+            SELECT id, equipe, url, ativo,
+                   (token IS NOT NULL AND BTRIM(token) <> '') AS possui_token
+            FROM {tabela}
+            WHERE equipe = %s;
+            """
+        ).format(tabela=self._ident_tabela)
+        try:
+            self.cursor.execute(query, (equipe_norm,))
+            row = self.cursor.fetchone()
+            if not row:
+                return None
+            cliente_id, nome_equipe, url, ativo, possui_token = row
+            return {
+                "id": int(cliente_id),
+                "equipe": nome_equipe,
+                "url": url,
+                "ativo": bool(ativo),
+                "token_status": "present" if possui_token else "missing",
+            }
+        except Exception as erro:
+            self.conexao.rollback()
+            self.load_log.registrar_erro_db(f"obter_cliente_{self.discador}", erro, cliente=equipe_norm)
+            raise
+
+    def atualizar_token_cliente(self, equipe: str, token: str) -> bool:
+        """Atualiza o Bearer token de ``equipe`` de forma idempotente."""
+        equipe_norm = (equipe or "").strip()
+        token_norm = (token or "").strip()
+        if not equipe_norm:
+            raise ValueError("Campo 'equipe' não pode ser vazio.")
+        if not token_norm:
+            raise ValueError("Campo 'token' não pode ser vazio.")
+
+        query = sql.SQL(
+            """
+            UPDATE {tabela}
+            SET token = %s, atualizado_em = NOW()
+            WHERE equipe = %s
+            RETURNING id;
+            """
+        ).format(tabela=self._ident_tabela)
+        try:
+            self.cursor.execute(query, (token_norm, equipe_norm))
+            row = self.cursor.fetchone()
+            self.conexao.commit()
+            return row is not None
+        except Exception as erro:
+            self.conexao.rollback()
+            self.load_log.registrar_erro_db(
+                f"atualizar_token_{self.discador}", erro, cliente=equipe_norm
+            )
+            raise
+
     def fechar(self) -> None:
         if self._possui_conexao:
             self.db.fechar_db(self.cursor, self.conexao)

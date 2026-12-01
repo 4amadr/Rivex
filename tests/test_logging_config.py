@@ -60,7 +60,6 @@ def test_service_logger_isolates_logs_and_mirrors_errors(tmp_path: Path):
     logger_name = "rivex.extract.ipbox"
     error_logger_name = "rivex.pipeline.errors"
 
-    # Limpa handlers prévios para isolar o teste
     logging.getLogger(logger_name).handlers.clear()
     logging.getLogger(error_logger_name).handlers.clear()
 

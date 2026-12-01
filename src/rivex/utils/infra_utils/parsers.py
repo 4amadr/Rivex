@@ -12,7 +12,7 @@ def _normalizar_texto_numerico(valor: str) -> str | None:
     if texto.lower() in _VALORES_VAZIOS:
         return None
 
-    # Trata células no formato Vonix como '5.50% 952' -> extrai o valor absoluto '952'
+    # Formato Vonix '5.50% 952': usa apenas o valor absoluto final.
     tokens = texto.split()
     if len(tokens) > 1 and "%" in tokens[0]:
         texto = tokens[-1]
@@ -21,7 +21,6 @@ def _normalizar_texto_numerico(valor: str) -> str | None:
     if texto.lower() in _VALORES_VAZIOS:
         return None
 
-    # Trata separadores de milhar e decimal (ex: '1.234,56' ou '2,75')
     if "." in texto and "," in texto:
         if texto.rfind(",") > texto.rfind("."):
             texto = texto.replace(".", "").replace(",", ".")

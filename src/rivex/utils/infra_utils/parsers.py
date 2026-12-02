@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import math
-from decimal import Decimal
+import re
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 _VALORES_VAZIOS = frozenset({"", "-", "--", "—", "n/a", "na", "null", "none"})
+_REGEX_MIN_SEG = re.compile(r"^\s*([\d\.]+)\s*min\s*(\d+)\s*seg\s*$", re.IGNORECASE)
 
 
 def _normalizar_texto_numerico(valor: str) -> str | None:
@@ -86,3 +88,35 @@ def parse_int_seguro(valor: Any, default: int = 0) -> int:
                 return default
 
     return default
+
+
+def parse_int_ptbr(texto: str, default: int = 0) -> int:
+    limpo = (texto or "").strip().replace(".", "")
+    return parse_int_seguro(limpo, default=default) if limpo else default
+
+
+def parse_decimal_ptbr(texto: str, default: Decimal = Decimal("0.00")) -> Decimal:
+    limpo = (texto or "").strip().replace(".", "").replace(",", ".")
+    if not limpo:
+        return default
+    return Decimal(limpo).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def parse_duracao_min_seg(texto: str) -> int | None:
+    match = _REGEX_MIN_SEG.match(texto or "")
+    if not match:
+        return None
+    minutos = parse_int_ptbr(match.group(1))
+    segundos = parse_int_seguro(match.group(2))
+    return minutos * 60 + segundos
+
+
+def segundos_para_minutos_decimal(total_segundos: int) -> Decimal:
+    return (Decimal(total_segundos) / Decimal(60)).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+
+
+def extrair_inteiro_digitos(texto: str) -> int | None:
+    digitos = re.sub(r"\D", "", texto or "")
+    return parse_int_seguro(digitos) if digitos else None

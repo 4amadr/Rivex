@@ -366,3 +366,144 @@ class raw_ipbox:
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self.fechar()
+
+
+class raw_venditore:
+    def __init__(
+        self,
+        conexao_compartilhada: Optional[Any] = None,
+        db_settings: Optional[DatabaseSettings] = None,
+    ) -> None:
+        self._possui_conexao = conexao_compartilhada is None
+        if conexao_compartilhada is not None:
+            self.conexao = conexao_compartilhada.conexao
+            self.cursor = conexao_compartilhada.cursor
+        else:
+            self.conexao = _abrir_conexao_raw(db_settings)
+            self.cursor = self.conexao.cursor()
+
+        self._criar_tabelas()
+
+    @staticmethod
+    def gerar_entity(
+        data_coleta: date,
+        pagina: int = 1,
+        tipo_chamada: str = "0",
+        filtro: str = "",
+    ) -> str:
+        base = f"venditore:{data_coleta.isoformat()}:p{pagina}:t{tipo_chamada or '0'}"
+        filtro_limpo = (filtro or "").strip()
+        return f"{base}:f{filtro_limpo}" if filtro_limpo else base
+
+    def _executar(self, query: str, params: tuple[Any, ...] | None = None) -> None:
+        try:
+            self.cursor.execute(query) if params is None else self.cursor.execute(query, params)
+            self.conexao.commit()
+        except Exception:
+            self.conexao.rollback()
+            raise
+
+    def _criar_tabelas(self) -> None:
+        queries = [
+            "CREATE SCHEMA IF NOT EXISTS dados_raw;",
+            """
+            CREATE TABLE IF NOT EXISTS dados_raw.venditore_raw (
+                entity TEXT PRIMARY KEY,
+                data DATE NOT NULL,
+                pagina INTEGER NOT NULL DEFAULT 1,
+                tipo_chamada TEXT NOT NULL DEFAULT '0',
+                filtro TEXT NOT NULL DEFAULT '',
+                html_raw TEXT NOT NULL,
+                atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_venditore_raw_data ON dados_raw.venditore_raw (data);",
+        ]
+        try:
+            for query in queries:
+                self.cursor.execute(query)
+            self.conexao.commit()
+        except Exception:
+            self.conexao.rollback()
+            raise
+
+    def enviar_venditore_raw(
+        self,
+        html_raw: Any,
+        data_coleta: date,
+        pagina: int = 1,
+        tipo_chamada: str = "0",
+        filtro: str = "",
+        entity: Optional[str] = None,
+    ) -> str:
+        chave_entity = entity or self.gerar_entity(
+            data_coleta=data_coleta,
+            pagina=pagina,
+            tipo_chamada=tipo_chamada,
+            filtro=filtro,
+        )
+        texto_html = html_raw.text if hasattr(html_raw, "text") else (html_raw or "")
+        query = """
+            INSERT INTO dados_raw.venditore_raw (
+                entity, data, pagina, tipo_chamada, filtro, html_raw, atualizado_em
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, NOW())
+            ON CONFLICT (entity) DO UPDATE SET
+                data = EXCLUDED.data,
+                pagina = EXCLUDED.pagina,
+                tipo_chamada = EXCLUDED.tipo_chamada,
+                filtro = EXCLUDED.filtro,
+                html_raw = EXCLUDED.html_raw,
+                atualizado_em = NOW();
+        """
+        self._executar(
+            query,
+            (
+                chave_entity,
+                data_coleta,
+                int(pagina),
+                str(tipo_chamada or "0"),
+                (filtro or "").strip(),
+                texto_html if isinstance(texto_html, str) else str(texto_html),
+            ),
+        )
+        return chave_entity
+
+    def fechar(self) -> None:
+        if self._possui_conexao:
+            if getattr(self, "cursor", None):
+                self.cursor.close()
+            if getattr(self, "conexao", None):
+                self.conexao.close()
+
+    def __enter__(self) -> "raw_venditore":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.fechar()
+
+
+def enviar_venditore_raw(
+    paginas_html: list[dict[str, Any]],
+    data_coleta: date,
+    conexao_compartilhada: Optional[Any] = None,
+    db_settings: Optional[DatabaseSettings] = None,
+) -> list[str]:
+    entities: list[str] = []
+    with raw_venditore(
+        conexao_compartilhada=conexao_compartilhada,
+        db_settings=db_settings,
+    ) as db_raw:
+        for item in paginas_html:
+            entities.append(
+                db_raw.enviar_venditore_raw(
+                    html_raw=item.get("html", ""),
+                    data_coleta=data_coleta,
+                    pagina=int(item.get("pagina", 1)),
+                    tipo_chamada=str(item.get("tipo_chamada", "0")),
+                    filtro=str(item.get("filtro", "")),
+                    entity=item.get("entity"),
+                )
+            )
+    return entities
+

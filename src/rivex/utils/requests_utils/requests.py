@@ -15,6 +15,10 @@ CONTENT_TYPES_ESPERADOS: dict[str, tuple[str, ...]] = {
 }
 
 
+def normalizar_url_base(url: str) -> str:
+    return (url or "").strip().strip('"').strip("'").rstrip("/")
+
+
 def calcular_backoff_com_jitter(
     tentativa: int,
     backoff_base: float = 1.0,

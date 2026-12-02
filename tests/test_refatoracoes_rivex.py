@@ -443,8 +443,6 @@ class TestVonixCredenciaisELimpezaDiretorios:
             "Log",
             "logs",
             "src/rivex/pipeline/pipeline_discador/Log",
-            "src/rivex/environments/operadoras",
-            "src/rivex/pipeline/pipeline_operadora",
             "src/rivex/utils/database_utils",
             "src/rivex/utils/environments_utils",
             "src/rivex/utils/logging_config/request_log",

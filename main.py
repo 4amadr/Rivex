@@ -10,6 +10,7 @@ from src.rivex.domain.registros import PipelineProtocol, ResumoExecucao
 from src.rivex.pipeline.pipeline_discador.pipeline_callix import PipelineCallix
 from src.rivex.pipeline.pipeline_discador.pipeline_ipbox import PipelineIpbox
 from src.rivex.pipeline.pipeline_discador.pipeline_vonix import PipelineVonix
+from src.rivex.pipeline.pipeline_operadora.pipeline_venditore import PipelineVenditore
 from src.rivex.utils.infra_utils.date_config import DateConfig
 from src.rivex.utils.infra_utils.execution_timer import CronometroPipelines
 from src.rivex.utils.logging_config import PipelineLogger
@@ -20,6 +21,7 @@ PIPELINES: dict[str, type] = {
     "callix": PipelineCallix,
     "ipbox": PipelineIpbox,
     "vonix": PipelineVonix,
+    "venditore": PipelineVenditore,
 }
 
 

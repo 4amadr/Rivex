@@ -3,6 +3,8 @@ from dotenv import load_dotenv
 import os
 from typing import Any, Optional
 
+from src.rivex.utils.requests_utils.requests import normalizar_url_base
+
 load_dotenv()
 
 
@@ -63,6 +65,15 @@ class CredenciaisCallix:
         token_bruto = os.getenv("TOKEN_CALLIX") or os.getenv("TOKEN_ADMIN") or ""
         self.url_geral = url_bruta.strip().strip('"').strip("'").rstrip("/")
         self.token = token_bruto.strip().strip('"').strip("'")
+
+
+class CredenciaisVenditore:
+    def __init__(self, url_base: str | None = None, usuario: str | None = None, senha: str | None = None):
+        load_dotenv()
+        self.url_base = normalizar_url_base(url_base if url_base is not None else (os.getenv("URL_VENDITORE") or ""))
+        self.usuario = (usuario if usuario is not None else (os.getenv("LOGIN_VENDITORE") or "")).strip()
+        self.senha = (senha if senha is not None else (os.getenv("SENHA_VENDITORE") or "")).strip()
+
 
 
         

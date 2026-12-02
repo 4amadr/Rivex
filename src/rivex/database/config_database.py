@@ -27,6 +27,7 @@ class ConexaoDatabaseRivex:
                 "user": db_settings.user,
                 "password": db_settings.password,
                 "port": db_settings.port,
+                "sslmode": db_settings.sslmode,
             }
         load_dotenv()
         return {
@@ -35,6 +36,7 @@ class ConexaoDatabaseRivex:
             "user": os.getenv("USER_DB"),
             "password": os.getenv("SENHA_DB"),
             "port": os.getenv("PORT_DB") or 5432,
+            "sslmode": (os.getenv("SSLMODE_DB") or "prefer").strip(),
         }
 
     def abrir_banco(self):

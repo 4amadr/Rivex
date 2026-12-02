@@ -156,3 +156,56 @@ def extrair_operadores_ativos_html(soup: BeautifulSoup) -> list[dict[str, str]]:
         )
 
     return operadores
+
+
+def extrair_chamadas_operadores_html(
+    soup: BeautifulSoup,
+    data_ref: date | None = None,
+) -> list[dict[str, Any]]:
+    """Extrai chamadas por operador (Ativo + Receptivo) do HTML de ``/overview/agents`` para ``data_ref``."""
+    tabela = soup.find("table", class_="grid") or soup.find("table")
+    if tabela is None:
+        return []
+
+    alvo_hoje = data_ref is None or data_ref == date.today()
+    prefixo_data = data_ref.strftime("%d/%m") if data_ref is not None else ""
+    col_idx: int | None = 1 if alvo_hoje else None
+
+    chamadas_por_agente: dict[str, int] = {}
+    agente_atual: str | None = None
+
+    for tr in tabela.find_all("tr"):
+        celulas = [c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"])]
+        if not celulas:
+            continue
+
+        primeiro_lower = celulas[0].lower()
+        if primeiro_lower in ("indicador", "") and len(celulas) >= 2 and "hoje" in celulas[1].lower():
+            if not alvo_hoje:
+                col_idx = None
+                for idx, titulo in enumerate(celulas[1:], start=1):
+                    if titulo.startswith(prefixo_data):
+                        col_idx = idx
+                        break
+            continue
+
+        if len(celulas) == 1 and tr.find("th") is not None:
+            nome = celulas[0].strip()
+            if not nome or nome.lower() in ("média geral", "media geral"):
+                agente_atual = None
+            else:
+                agente_atual = nome
+                chamadas_por_agente.setdefault(agente_atual, 0)
+            continue
+
+        if agente_atual is None or col_idx is None:
+            continue
+
+        if primeiro_lower in ("ativo", "receptivo") and len(celulas) > col_idx:
+            chamadas_por_agente[agente_atual] += _extrair_inteiro_celula(celulas[col_idx])
+
+    return [
+        {"nome_agente": nome, "chamadas_agente": total}
+        for nome, total in chamadas_por_agente.items()
+        if total > 0
+    ]

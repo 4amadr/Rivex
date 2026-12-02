@@ -15,6 +15,7 @@ class DatabaseSettings:
     database: str
     user: str
     password: str
+    sslmode: str = "prefer"
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ def carregar_settings(pipeline: str | None = None) -> Settings:
     user = os.getenv("USER_DB")
     password = os.getenv("SENHA_DB")
     port = int(os.getenv("PORT_DB") or 5432)
+    sslmode = (os.getenv("SSLMODE_DB") or "prefer").strip()
 
     db_settings = None
     if host and database and user and password:
@@ -43,6 +45,7 @@ def carregar_settings(pipeline: str | None = None) -> Settings:
             database=database,
             user=user,
             password=password,
+            sslmode=sslmode,
         )
 
     return Settings(

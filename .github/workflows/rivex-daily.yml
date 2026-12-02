@@ -1,0 +1,89 @@
+name: Rivex Daily ETL
+
+on:
+  schedule:
+    # 06:00 Horário de Brasília (UTC-3) todos os dias
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+    inputs:
+      pipeline:
+        description: "Pipeline para executar"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - callix
+          - ipbox
+          - vonix
+          - venditore
+      data:
+        description: "Data de referência (YYYY-MM-DD). Deixe vazio para D-1 (ontem)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: rivex-daily
+  cancel-in-progress: false
+
+jobs:
+  run-pipelines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Rivex ETL
+        env:
+          TZ: America/Sao_Paulo
+          PYTHONUNBUFFERED: "1"
+          HOST_DB: ${{ secrets.HOST_DB }}
+          PORT_DB: ${{ secrets.PORT_DB || '5432' }}
+          DATABASE_CONTECH: ${{ secrets.DATABASE_CONTECH }}
+          USER_DB: ${{ secrets.USER_DB }}
+          SENHA_DB: ${{ secrets.SENHA_DB }}
+          SSLMODE_DB: ${{ secrets.SSLMODE_DB || 'require' }}
+          URL_CALLIX: ${{ secrets.URL_CALLIX }}
+          TOKEN_CALLIX: ${{ secrets.TOKEN_CALLIX }}
+          URL_IPBOX: ${{ secrets.URL_IPBOX }}
+          IPBOX_LOGIN: ${{ secrets.IPBOX_LOGIN }}
+          IPBOX_PASSWORD: ${{ secrets.IPBOX_PASSWORD }}
+          IPBOX_TOKEN: ${{ secrets.IPBOX_TOKEN }}
+          URL_BASE_VONIX6: ${{ secrets.URL_BASE_VONIX6 }}
+          LOGIN_VONIX: ${{ secrets.LOGIN_VONIX }}
+          SENHA_VONIX: ${{ secrets.SENHA_VONIX }}
+          TEMPO_VONIX: ${{ secrets.TEMPO_VONIX || '2' }}
+          URL_VENDITORE: ${{ secrets.URL_VENDITORE }}
+          LOGIN_VENDITORE: ${{ secrets.LOGIN_VENDITORE }}
+          SENHA_VENDITORE: ${{ secrets.SENHA_VENDITORE }}
+          MAX_FALHAS_PIPELINE: ${{ secrets.MAX_FALHAS_PIPELINE || '0' }}
+        run: |
+          PIPELINE="${{ github.event.inputs.pipeline || 'all' }}"
+          DATA_REF="${{ github.event.inputs.data }}"
+          if [ -n "$DATA_REF" ]; then
+            python main.py --pipeline "$PIPELINE" --data "$DATA_REF"
+          else
+            python main.py --pipeline "$PIPELINE"
+          fi
+
+      - name: Upload execution logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rivex-logs-${{ github.run_number }}
+          path: logging_execution/
+          retention-days: 14
+          if-no-files-found: ignore

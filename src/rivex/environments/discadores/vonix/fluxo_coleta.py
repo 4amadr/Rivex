@@ -38,6 +38,9 @@ class GerarUrlVonix:
     def _url_get_chamadas(self) -> str:
         return f"{self.url_base}/overview/calls"
 
+    def _url_get_chamadas_agentes(self) -> str:
+        return f"{self.url_base}/overview/agents"
+
 
 class ConfigVonix:
     def __init__(self, url_base: str, session: requests.Session | None = None):
@@ -119,26 +122,48 @@ class GetDadosVonix:
         )
         return validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
 
+    def _post_set_show_queue(self, equipe: str, return_to: str, referer: str) -> requests.Response:
+        if not self.config_vonix._authenticity_token:
+            self.config_vonix.fluxo_fila()
+        post_headers = headers()
+        post_headers["Content-Type"] = "application/x-www-form-urlencoded"
+        post_headers["Referer"] = referer
+        post_headers["Origin"] = self.url_base
+        url = self.url._url_set_show_queue()
+        resp = self.http_requisitions.req_post(
+            url=url,
+            headers=post_headers,
+            payload=[
+                ("authenticity_token", self.config_vonix._authenticity_token or ""),
+                ("return_to", return_to),
+                ("queue_id[]", equipe),
+            ],
+        )
+        return validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
+
     def _get_chamadas(self, equipe: str | None = None) -> requests.Response:
         if equipe:
-            if not self.config_vonix._authenticity_token:
-                self.config_vonix.fluxo_fila()
-            post_headers = headers()
-            post_headers["Content-Type"] = "application/x-www-form-urlencoded"
-            post_headers["Referer"] = self.url._url_get_chamadas()
-            post_headers["Origin"] = self.url_base
-            url = self.url._url_set_show_queue()
-            resp = self.http_requisitions.req_post(
-                url=url,
-                headers=post_headers,
-                payload=[
-                    ("authenticity_token", self.config_vonix._authenticity_token or ""),
-                    ("return_to", "/overview/calls"),
-                    ("queue_id[]", equipe),
-                ],
+            return self._post_set_show_queue(
+                equipe=equipe,
+                return_to="/overview/calls",
+                referer=self.url._url_get_chamadas(),
             )
-            return validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
         url = self.url._url_get_chamadas()
+        resp = self.http_requisitions.req_get(
+            url=url,
+            headers=headers(),
+            payload={},
+        )
+        return validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
+
+    def _get_chamadas_agentes(self, equipe: str | None = None) -> requests.Response:
+        if equipe:
+            return self._post_set_show_queue(
+                equipe=equipe,
+                return_to="/overview/agents",
+                referer=self.url._url_get_chamadas_agentes(),
+            )
+        url = self.url._url_get_chamadas_agentes()
         resp = self.http_requisitions.req_get(
             url=url,
             headers=headers(),
@@ -154,4 +179,5 @@ class GetDadosVonix:
             "agents": self._get_agentes_ativos(equipe),
             "queue_edit": self._get_desempenho(equipe),
             "calls": self._get_chamadas(equipe),
+            "agents_calls": self._get_chamadas_agentes(equipe),
         }

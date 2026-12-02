@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup
 from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
 from src.rivex.utils.beautiful_soup_utils.beautiful_soup_utils import (
     extrair_chamadas_automaticas_html,
+    extrair_chamadas_operadores_html,
     extrair_filas_html,
     extrair_opcao_selecionada_html,
     extrair_operadores_ativos_html,
@@ -71,6 +72,41 @@ class LimpezaVonix:
         """Extrai apenas chamadas automáticas (totais, aceitas, recusadas, abandonadas), descartando manuais."""
         soup = self._garantir_soup(calls_conteudo)
         return extrair_chamadas_automaticas_html(soup, data_ref=data_ref)
+
+    def extrair_chamadas_operadores(
+        self,
+        agents_calls_conteudo: Any,
+        data_ref: date | None = None,
+    ) -> list[dict[str, Any]]:
+        """Extrai a quantidade de chamadas por operador a partir do HTML de ``/overview/agents``."""
+        if agents_calls_conteudo is None:
+            return []
+        soup = self._garantir_soup(agents_calls_conteudo)
+        return extrair_chamadas_operadores_html(soup, data_ref=data_ref)
+
+    def gerar_silver_chamadas_operadores(
+        self,
+        equipe: str,
+        agents_calls_conteudo: Any,
+        cliente_id: int,
+        tech: int = 0,
+        data_ref: date | None = None,
+    ) -> list[OperadorRegistro]:
+        """Gera registros canônicos de chamadas por operador para ``dados_discador.chamadas_agente_vonix``."""
+        ref_data = data_ref or date.today()
+        operadores = self.extrair_chamadas_operadores(agents_calls_conteudo, data_ref=ref_data)
+        return [
+            OperadorRegistro(
+                id=cliente_id,
+                discador="Vonix",
+                tech=tech,
+                cliente=equipe,
+                data=ref_data,
+                nome_operador=op["nome_agente"],
+                chamada_aceita=op["chamadas_agente"],
+            )
+            for op in operadores
+        ]
 
     def extrair_operadores_ativos(
         self,

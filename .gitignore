@@ -10,3 +10,4 @@ __pycache__/
 .agents/skills/
 docs/investigacao_vonix/
 skills-lock.json
+backups/

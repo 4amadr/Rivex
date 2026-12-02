@@ -49,20 +49,25 @@ class PipelineVonix:
         equipe: str,
         dados_raw: dict[str, Any],
         db_raw: raw_vonix | None = None,
+        data_coleta: date | None = None,
     ) -> None:
         queue_edit_raw = dados_raw.get("queue_edit")
         calls_raw = dados_raw.get("calls")
         agents_raw = dados_raw.get("agents")
+        agents_calls_raw = dados_raw.get("agents_calls")
 
         if db_raw is not None:
             db_raw.enviar_cliente_raw(
                 equipe=equipe,
                 queue_edit_raw=queue_edit_raw,
                 calls_raw=calls_raw,
+                data_coleta=data_coleta,
             )
             db_raw.enviar_operador_raw(
                 equipe=equipe,
                 agents_raw=agents_raw,
+                data_coleta=data_coleta,
+                agents_calls_raw=agents_calls_raw,
             )
             return
 
@@ -71,10 +76,13 @@ class PipelineVonix:
                 equipe=equipe,
                 queue_edit_raw=queue_edit_raw,
                 calls_raw=calls_raw,
+                data_coleta=data_coleta,
             )
             db.enviar_operador_raw(
                 equipe=equipe,
                 agents_raw=agents_raw,
+                data_coleta=data_coleta,
+                agents_calls_raw=agents_calls_raw,
             )
 
     def carregar(
@@ -111,6 +119,31 @@ class PipelineVonix:
                 data_ref=ref_data,
             )
         return silver
+
+    def gerar_silver_chamadas_operadores(
+        self,
+        dados_raw_por_equipe: dict[str, dict[str, Any]],
+        mapa_ids: dict[str, int] | None = None,
+        mapa_tech: dict[str, int] | None = None,
+        data_ref: date | None = None,
+    ) -> dict[str, list[OperadorRegistro]]:
+        """Gera os registros de chamadas por operador para ``dados_discador.chamadas_agente_vonix``."""
+        ids = mapa_ids or {}
+        techs = mapa_tech or {}
+        ref_data = data_ref or date.today()
+        resultado: dict[str, list[OperadorRegistro]] = {}
+        for equipe, dados_raw in dados_raw_por_equipe.items():
+            cliente_id = ids.get(equipe)
+            if cliente_id is None:
+                continue
+            resultado[equipe] = self.limpeza.gerar_silver_chamadas_operadores(
+                equipe=equipe,
+                agents_calls_conteudo=dados_raw.get("agents_calls"),
+                cliente_id=cliente_id,
+                tech=techs.get(equipe, 0),
+                data_ref=ref_data,
+            )
+        return resultado
 
     def extrair(self, data: date) -> ResultadoExtracao:
         """Executa a camada de extração do Vonix isolando falhas por fila."""
@@ -154,7 +187,12 @@ class PipelineVonix:
                 db_raw.enviar_fila_raw(filas_raw, data_coleta=data_ref)
                 for equipe, dados_raw in list(resultados.items()):
                     try:
-                        self.carregar_raw(equipe=equipe, dados_raw=dados_raw, db_raw=db_raw)
+                        self.carregar_raw(
+                            equipe=equipe,
+                            dados_raw=dados_raw,
+                            db_raw=db_raw,
+                            data_coleta=data_ref,
+                        )
                     except Exception as erro:
                         falhas.append(f"{equipe}: raw ({erro})")
                         resultados.pop(equipe, None)
@@ -164,13 +202,29 @@ class PipelineVonix:
             for equipe, dados_raw in resultados.items():
                 nome_fila = self.limpeza.extrair_nome_fila(dados_raw.get("queue_edit"))
                 mapa_ids[equipe] = db_clientes.garantir_id_cliente(equipe, nome_fila or None)
+            raw_mapa_tech = (
+                db_clientes.carregar_mapa_tech()
+                if hasattr(db_clientes, "carregar_mapa_tech")
+                else {}
+            )
+            mapa_tech: dict[str, int] = raw_mapa_tech if isinstance(raw_mapa_tech, dict) else {}
 
             silver = self.gerar_silver(resultados, mapa_ids=mapa_ids, data_ref=data_ref)
+            chamadas_agentes_por_equipe = self.gerar_silver_chamadas_operadores(
+                resultados,
+                mapa_ids=mapa_ids,
+                mapa_tech=mapa_tech,
+                data_ref=data_ref,
+            )
 
             db = DatabaseVonix(conexao_compartilhada=conn)
             for equipe, (cliente_reg, operadores_reg) in silver.items():
                 try:
-                    db.db_vonix(cliente_reg, operadores_reg)
+                    db.db_vonix(
+                        cliente_reg,
+                        operadores_reg,
+                        chamadas_agentes=chamadas_agentes_por_equipe.get(equipe, []),
+                    )
                     persistidos += 1
                 except Exception as erro:
                     falhas.append(f"{equipe}: load ({erro})")

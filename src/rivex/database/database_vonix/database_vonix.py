@@ -37,6 +37,17 @@ class DatabaseVonix:
                 PRIMARY KEY (matricula, data)
             );
         """
+        self.query_criar_tabela_chamadas_agentes = """
+            CREATE TABLE IF NOT EXISTS dados_discador.chamadas_agente_vonix (
+                tech INTEGER NOT NULL,
+                equipe TEXT NOT NULL,
+                data DATE NOT NULL,
+                nome_agente TEXT NOT NULL,
+                chamadas_agente INTEGER NOT NULL,
+                id INTEGER,
+                PRIMARY KEY (tech, equipe, data, nome_agente)
+            );
+        """
         self.query_chamadas = """
             INSERT INTO dados_discador.chamadas_cliente_vonix (
                 id, equipe, data, chamadas, completas,
@@ -67,6 +78,17 @@ class DatabaseVonix:
                 nome_operador = EXCLUDED.nome_operador,
                 fila = EXCLUDED.fila;
         """
+        self.query_chamadas_agentes = """
+            INSERT INTO dados_discador.chamadas_agente_vonix (
+                tech, equipe, data, nome_agente, chamadas_agente, id
+            )
+            VALUES (
+                %(tech)s, %(equipe)s, %(data)s, %(nome_agente)s, %(chamadas_agente)s, %(id)s
+            )
+            ON CONFLICT (tech, equipe, data, nome_agente) DO UPDATE SET
+                chamadas_agente = EXCLUDED.chamadas_agente,
+                id = EXCLUDED.id;
+        """
 
         self.db = DatabaseBase(
             query_insert_chamada=self.query_chamadas,
@@ -78,12 +100,14 @@ class DatabaseVonix:
         self.db.criar_tabelas(
             self.query_criar_tabela_chamadas,
             self.query_criar_tabela_agentes,
+            migracoes=[self.query_criar_tabela_chamadas_agentes],
         )
 
     def db_vonix(
         self,
         dados_chamadas: ClienteRegistro,
         agentes: list[dict[str, Any]] | list[OperadorRegistro],
+        chamadas_agentes: list[dict[str, Any]] | list[OperadorRegistro] | None = None,
     ) -> None:
         cliente_dict = dados_chamadas.model_dump()
         agentes_dicts: list[dict[str, Any]] = []
@@ -101,14 +125,32 @@ class DatabaseVonix:
                     }
                 )
 
+        chamadas_agentes_dicts: list[dict[str, Any]] = []
+        for agente in chamadas_agentes or []:
+            if isinstance(agente, dict):
+                chamadas_agentes_dicts.append(agente)
+            else:
+                chamadas_agentes_dicts.append(
+                    {
+                        "tech": agente.tech,
+                        "equipe": agente.cliente,
+                        "data": agente.data,
+                        "nome_agente": agente.nome_operador,
+                        "chamadas_agente": agente.chamada_aceita,
+                        "id": agente.id,
+                    }
+                )
+
         try:
             self.db.cursor.execute(self.query_chamadas, cliente_dict)
             if agentes_dicts:
                 self.db.cursor.executemany(self.query_agentes, agentes_dicts)
+            if chamadas_agentes_dicts:
+                self.db.cursor.executemany(self.query_chamadas_agentes, chamadas_agentes_dicts)
             self.db.conexao.commit()
             self.db.load_log.registrar_envio_db(
                 "enviar_dados",
-                total_agentes=len(agentes_dicts),
+                total_agentes=len(chamadas_agentes_dicts) or len(agentes_dicts),
                 cliente=dados_chamadas.cliente,
             )
         except Exception as erro:

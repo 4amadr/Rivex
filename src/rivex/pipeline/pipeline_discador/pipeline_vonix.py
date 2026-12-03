@@ -11,6 +11,7 @@ from src.rivex.database.config_database import conexao_rivex
 from src.rivex.database.database_raw.raw_data import raw_vonix
 from src.rivex.database.database_vonix.database_vonix import DatabaseVonix
 from src.rivex.database.database_vonix.database_vonix_clientes import DatabaseClientesVonix
+from src.rivex.domain.exceptions import ErroValidacaoResposta
 from src.rivex.domain.registros import (
     ClienteRegistro,
     OperadorRegistro,
@@ -18,6 +19,7 @@ from src.rivex.domain.registros import (
     ResumoExecucao,
 )
 from src.rivex.environments.discadores.vonix.fluxo_coleta import GetDadosVonix
+from src.rivex.utils.infra_utils.date_config import DateConfig
 
 
 class PipelineVonix:
@@ -38,8 +40,8 @@ class PipelineVonix:
         filas_raw = self.get_filas_raw()
         return self.limpeza.filtrar_filas_disponiveis(filas_raw)
 
-    def coletar(self, equipe: str) -> dict[str, Any]:
-        return self.get_dados.get_dados(equipe)
+    def coletar(self, equipe: str, data_ref: date | None = None) -> dict[str, Any]:
+        return self.get_dados.get_dados(equipe, data_ref=data_ref)
 
     def coletar_operadores_ativos(self, equipe: str | None = None):
         return self.get_dados.coletar_operadores_ativos(equipe)
@@ -107,7 +109,7 @@ class PipelineVonix:
     ) -> dict[str, tuple[ClienteRegistro, list[OperadorRegistro]]]:
         """Gera diretamente ``(ClienteRegistro, list[OperadorRegistro])`` por cliente via ``TransformerProtocol``."""
         ids = mapa_ids or {}
-        ref_data = data_ref or date.today()
+        ref_data = data_ref or DateConfig.ontem()
         silver: dict[str, tuple[ClienteRegistro, list[OperadorRegistro]]] = {}
         for equipe, dados_raw in dados_raw_por_equipe.items():
             silver[equipe] = self.limpeza.transformar(
@@ -130,7 +132,7 @@ class PipelineVonix:
         """Gera os registros de chamadas por operador para ``dados_discador.chamadas_agente_vonix``."""
         ids = mapa_ids or {}
         techs = mapa_tech or {}
-        ref_data = data_ref or date.today()
+        ref_data = data_ref or DateConfig.ontem()
         resultado: dict[str, list[OperadorRegistro]] = {}
         for equipe, dados_raw in dados_raw_por_equipe.items():
             cliente_id = ids.get(equipe)
@@ -152,9 +154,11 @@ class PipelineVonix:
         resultados: dict[str, dict[str, Any]] = {}
         falhas: list[str] = []
 
-        for equipe in lista_filas:
+        for idx, equipe in enumerate(lista_filas):
+            if idx > 0:
+                self.get_dados._aguardar(self.get_dados.pausa_entre_filas)
             try:
-                resultados[equipe] = self.coletar(equipe)
+                resultados[equipe] = self.coletar(equipe, data_ref=data)
             except Exception as erro:
                 falhas.append(f"{equipe}: coleta ({erro})")
 
@@ -172,7 +176,7 @@ class PipelineVonix:
         data: date | None = None,
         persistir_raw: bool = True,
     ) -> ResumoExecucao:
-        data_ref = data or date.today()
+        data_ref = data or DateConfig.ontem()
         extracao = self.extrair(data_ref)
         filas_raw = extracao.dados_brutos["filas_raw"]
         lista_filas: list[str] = extracao.dados_brutos["lista_filas"]
@@ -182,21 +186,6 @@ class PipelineVonix:
         db_settings = self.settings.db if self.settings is not None else None
         persistidos = 0
         with conexao_rivex(db_settings) as conn:
-            if persistir_raw:
-                db_raw = raw_vonix(conexao_compartilhada=conn)
-                db_raw.enviar_fila_raw(filas_raw, data_coleta=data_ref)
-                for equipe, dados_raw in list(resultados.items()):
-                    try:
-                        self.carregar_raw(
-                            equipe=equipe,
-                            dados_raw=dados_raw,
-                            db_raw=db_raw,
-                            data_coleta=data_ref,
-                        )
-                    except Exception as erro:
-                        falhas.append(f"{equipe}: raw ({erro})")
-                        resultados.pop(equipe, None)
-
             mapa_ids: dict[str, int] = {}
             db_clientes = DatabaseClientesVonix(conexao_compartilhada=conn)
             for equipe, dados_raw in resultados.items():
@@ -209,13 +198,56 @@ class PipelineVonix:
             )
             mapa_tech: dict[str, int] = raw_mapa_tech if isinstance(raw_mapa_tech, dict) else {}
 
-            silver = self.gerar_silver(resultados, mapa_ids=mapa_ids, data_ref=data_ref)
-            chamadas_agentes_por_equipe = self.gerar_silver_chamadas_operadores(
-                resultados,
-                mapa_ids=mapa_ids,
-                mapa_tech=mapa_tech,
-                data_ref=data_ref,
-            )
+            silver: dict[str, tuple[ClienteRegistro, list[OperadorRegistro]]] = {}
+            chamadas_agentes_por_equipe: dict[str, list[OperadorRegistro]] = {}
+            equipes_validas: dict[str, dict[str, Any]] = {}
+
+            for equipe, dados_raw in resultados.items():
+                try:
+                    silver_item = self.limpeza.transformar(
+                        {
+                            **dados_raw,
+                            "equipe": equipe,
+                            "cliente_id": mapa_ids.get(equipe),
+                        },
+                        data_ref=data_ref,
+                    )
+                    cliente_id = mapa_ids.get(equipe)
+                    if cliente_id is not None:
+                        try:
+                            chamadas_agentes = self.limpeza.gerar_silver_chamadas_operadores(
+                                equipe=equipe,
+                                agents_calls_conteudo=dados_raw.get("agents_calls"),
+                                cliente_id=cliente_id,
+                                tech=mapa_tech.get(equipe, 0),
+                                data_ref=data_ref,
+                            )
+                        except ErroValidacaoResposta:
+                            chamadas_agentes = []
+                    else:
+                        chamadas_agentes = []
+                except Exception as erro:
+                    falhas.append(f"{equipe}: transform ({erro})")
+                    continue
+
+                silver[equipe] = silver_item
+                chamadas_agentes_por_equipe[equipe] = chamadas_agentes
+                equipes_validas[equipe] = dados_raw
+
+            if persistir_raw and equipes_validas:
+                db_raw = raw_vonix(conexao_compartilhada=conn)
+                db_raw.enviar_fila_raw(filas_raw, data_coleta=data_ref)
+                for equipe, dados_raw in list(equipes_validas.items()):
+                    try:
+                        self.carregar_raw(
+                            equipe=equipe,
+                            dados_raw=dados_raw,
+                            db_raw=db_raw,
+                            data_coleta=data_ref,
+                        )
+                    except Exception as erro:
+                        falhas.append(f"{equipe}: raw ({erro})")
+                        silver.pop(equipe, None)
 
             db = DatabaseVonix(conexao_compartilhada=conn)
             for equipe, (cliente_reg, operadores_reg) in silver.items():
@@ -231,6 +263,7 @@ class PipelineVonix:
 
         return ResumoExecucao(
             pipeline=self.nome,
+            data=data_ref,
             total=len(lista_filas),
             persistidos=persistidos,
             falhas=falhas,

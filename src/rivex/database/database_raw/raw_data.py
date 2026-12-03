@@ -54,6 +54,11 @@ class raw_vonix:
     def _extrair_html(conteudo: Any) -> str:
         if conteudo is None:
             return ""
+        if isinstance(conteudo, dict):
+            return json.dumps(
+                {str(k): raw_vonix._extrair_html(v) for k, v in conteudo.items()},
+                ensure_ascii=False,
+            )
         texto = conteudo.text if hasattr(conteudo, "text") else conteudo
         return texto if isinstance(texto, str) else str(texto)
 

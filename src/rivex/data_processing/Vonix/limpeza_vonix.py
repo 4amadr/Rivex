@@ -8,10 +8,12 @@ from bs4 import BeautifulSoup
 from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
 from src.rivex.utils.beautiful_soup_utils.beautiful_soup_utils import (
     extrair_chamadas_automaticas_html,
+    extrair_chamadas_operadores_csv,
     extrair_chamadas_operadores_html,
     extrair_filas_html,
     extrair_opcao_selecionada_html,
     extrair_operadores_ativos_html,
+    extrair_total_chamadas_filtro_html,
     extrair_valor_input_html,
     parsear_html as _parsear_html_bs4,
 )
@@ -69,7 +71,20 @@ class LimpezaVonix:
         calls_conteudo: Any,
         data_ref: date | None = None,
     ) -> dict[str, int]:
-        """Extrai apenas chamadas automáticas (totais, aceitas, recusadas, abandonadas), descartando manuais."""
+        """Extrai chamadas automáticas (totais, aceitas, recusadas, abandonadas).
+
+        Aceita tanto o novo formato ``dict[str, Response|str]`` retornado pelo
+        endpoint ``/calls`` (filtrado por status e data) quanto o HTML legado
+        de ``/overview/calls``.
+        """
+        if isinstance(calls_conteudo, dict):
+            chaves = ("totais", "aceitas", "recusadas", "abandonadas")
+            return {
+                chave: extrair_total_chamadas_filtro_html(calls_conteudo[chave])
+                if chave in calls_conteudo and calls_conteudo[chave] is not None
+                else 0
+                for chave in chaves
+            }
         soup = self._garantir_soup(calls_conteudo)
         return extrair_chamadas_automaticas_html(soup, data_ref=data_ref)
 
@@ -78,9 +93,17 @@ class LimpezaVonix:
         agents_calls_conteudo: Any,
         data_ref: date | None = None,
     ) -> list[dict[str, Any]]:
-        """Extrai a quantidade de chamadas por operador a partir do HTML de ``/overview/agents``."""
+        """Extrai a quantidade de chamadas por operador (CSV de ``/calls?to_csv=1`` ou HTML legado de ``/overview/agents``)."""
         if agents_calls_conteudo is None:
             return []
+        texto = (
+            agents_calls_conteudo.text
+            if hasattr(agents_calls_conteudo, "text")
+            else (agents_calls_conteudo if isinstance(agents_calls_conteudo, str) else "")
+        )
+        primeira_linha = texto.lstrip("\ufeff").splitlines()[0].strip().lower() if texto.strip() else ""
+        if ";agente;" in primeira_linha and "<table" not in primeira_linha:
+            return extrair_chamadas_operadores_csv(texto)
         soup = self._garantir_soup(agents_calls_conteudo)
         return extrair_chamadas_operadores_html(soup, data_ref=data_ref)
 

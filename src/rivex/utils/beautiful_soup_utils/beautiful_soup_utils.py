@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import csv
+import io
+import re
+from collections import Counter
 from datetime import date
 from typing import Any
 
 from bs4 import BeautifulSoup
 
+from src.rivex.domain.exceptions import ErroValidacaoResposta
 from src.rivex.utils.infra_utils.parsers import parse_int_seguro
 
 
@@ -63,6 +68,22 @@ def _extrair_inteiro_celula(texto: str) -> int:
     return parse_int_seguro(texto, default=0)
 
 
+def extrair_total_chamadas_filtro_html(conteudo: Any) -> int:
+    """Extrai o total de chamadas retornado pela tela filtrada ``/calls`` do Vonix."""
+    texto = conteudo.text if hasattr(conteudo, "text") else str(conteudo or "")
+    for padrao in (
+        r"\bcall_count\s*=\s*(\d+)",
+        r"total\s+de:\s*([0-9.,]+)",
+        r"Chamadas\s+Encontradas\s*\(\s*([0-9.,]+)\s*\)",
+    ):
+        match = re.search(padrao, texto, flags=re.IGNORECASE)
+        if match:
+            return parse_int_seguro(match.group(1), default=0)
+    raise ErroValidacaoResposta(
+        "Total de chamadas não encontrado no HTML retornado pelo endpoint /calls do Vonix."
+    )
+
+
 def extrair_chamadas_automaticas_html(
     soup: BeautifulSoup,
     data_ref: date | None = None,
@@ -102,6 +123,11 @@ def extrair_chamadas_automaticas_html(
                     if titulo.startswith(prefixo_data):
                         col_idx = idx
                         break
+                if col_idx is None:
+                    raise ErroValidacaoResposta(
+                        f"Coluna da data {prefixo_data} não encontrada no cabeçalho de chamadas "
+                        f"automáticas do Vonix (colunas disponíveis: {celulas[1:]})."
+                    )
             continue
 
         cabecalho = celulas[0].lower()
@@ -158,6 +184,41 @@ def extrair_operadores_ativos_html(soup: BeautifulSoup) -> list[dict[str, str]]:
     return operadores
 
 
+def extrair_chamadas_operadores_csv(conteudo: Any) -> list[dict[str, Any]]:
+    """Extrai chamadas completadas por operador a partir do CSV exportado de ``/calls?to_csv=1``."""
+    texto = conteudo.text if hasattr(conteudo, "text") else str(conteudo or "")
+    texto = texto.lstrip("\ufeff").strip()
+    if not texto:
+        return []
+
+    leitor = csv.DictReader(io.StringIO(texto), delimiter=";")
+    if not leitor.fieldnames:
+        return []
+
+    coluna_agente = next(
+        (campo for campo in leitor.fieldnames if campo and campo.strip().lower() == "agente"),
+        None,
+    )
+    if coluna_agente is None:
+        return []
+
+    contagem: Counter[str] = Counter()
+    for linha in leitor:
+        bruto = str(linha.get(coluna_agente) or "").strip()
+        if not bruto or bruto == "-":
+            continue
+        nome_limpo = re.sub(r"\s*\(\d+\)\s*$", "", bruto).strip()
+        if not nome_limpo or nome_limpo.lower() == "sem agentes":
+            continue
+        contagem[nome_limpo] += 1
+
+    return [
+        {"nome_agente": nome, "chamadas_agente": total}
+        for nome, total in contagem.items()
+        if total > 0
+    ]
+
+
 def extrair_chamadas_operadores_html(
     soup: BeautifulSoup,
     data_ref: date | None = None,
@@ -187,6 +248,11 @@ def extrair_chamadas_operadores_html(
                     if titulo.startswith(prefixo_data):
                         col_idx = idx
                         break
+                if col_idx is None:
+                    raise ErroValidacaoResposta(
+                        f"Coluna da data {prefixo_data} não encontrada no cabeçalho de chamadas "
+                        f"por operador do Vonix (colunas disponíveis: {celulas[1:]})."
+                    )
             continue
 
         if len(celulas) == 1 and tr.find("th") is not None:

@@ -10,6 +10,9 @@ from src.rivex.database.config_database import conexao_rivex
 from src.rivex.database.database_administrativo.database_clientes_cadastrados import (
     DatabaseClientesCadastrados,
 )
+from src.rivex.database.database_administrativo.database_equipe_tech import (
+    DatabaseEquipeTech,
+)
 from src.rivex.domain.registros import ResumoExecucao
 from src.rivex.environments.administrativo.trello import coletar_dados_trello_administrativo
 from src.rivex.utils.logging_config import PipelineLogger
@@ -56,6 +59,7 @@ class PipelineAdm:
                 persistidos = DatabaseClientesCadastrados(
                     conexao_compartilhada=conn
                 ).salvar_registros(registros)
+                DatabaseEquipeTech(conexao_compartilhada=conn).sincronizar()
 
         total = len(registros)
         self.log.fim(
@@ -83,16 +87,40 @@ def _parse_args() -> argparse.Namespace:
         default=90,
         help="Janela em dias para incluir clientes cancelados (padrão: 90).",
     )
+    parser.add_argument(
+        "--sincronizar-vinculos",
+        action="store_true",
+        help="Sincroniza apenas clientes.equipe_tech a partir do banco atual (sem consultar o Trello).",
+    )
+    parser.add_argument(
+        "--atualizar-views",
+        action="store_true",
+        help="Atualiza as views do schema resumo para utilizar clientes.equipe_tech e clientes.clientes_cadastrados.",
+    )
     return parser.parse_args()
 
 
 if __name__ == "__main__":
     args = _parse_args()
-    resumo = PipelineAdm(
-        settings=carregar_settings("administrativo"),
-        dias_cancelamento=args.dias_cancelamento,
-    ).executar()
-    print(
-        f"[administrativo] total={resumo.total} "
-        f"persistidos={resumo.persistidos} falhas={len(resumo.falhas)}"
-    )
+    settings = carregar_settings("administrativo")
+    if args.sincronizar_vinculos or args.atualizar_views:
+        with conexao_rivex(settings.db) as conn:
+            repo = DatabaseEquipeTech(conexao_compartilhada=conn)
+            if args.sincronizar_vinculos:
+                stats = repo.sincronizar()
+                print(
+                    f"[equipe_tech] total={stats['total']} "
+                    f"vinculados={stats['vinculados']} pendentes={stats['pendentes']}"
+                )
+            if args.atualizar_views:
+                repo.atualizar_views_resumo()
+                print("[resumo] views atualizadas com sucesso.")
+    else:
+        resumo = PipelineAdm(
+            settings=settings,
+            dias_cancelamento=args.dias_cancelamento,
+        ).executar()
+        print(
+            f"[administrativo] total={resumo.total} "
+            f"persistidos={resumo.persistidos} falhas={len(resumo.falhas)}"
+        )

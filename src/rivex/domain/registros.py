@@ -113,6 +113,7 @@ class ResumoExecucao(BaseModel):
     """Resumo estruturado da execução de uma pipeline."""
 
     pipeline: str
+    data: Optional[date] = None
     total: int = 0
     persistidos: int = 0
     falhas: list[str] = Field(default_factory=list)

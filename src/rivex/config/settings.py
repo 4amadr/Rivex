@@ -78,5 +78,25 @@ class CredenciaisVenditore:
         self.senha = (senha if senha is not None else (os.getenv("SENHA_VENDITORE") or "")).strip()
 
 
+class CredenciaisTrello:
+    def __init__(
+        self,
+        api_key: str | None = None,
+        token: str | None = None,
+        board_id: str | None = None,
+        url_base: str | None = None,
+    ):
+        load_dotenv()
+        self.url_base = normalizar_url_base(
+            url_base if url_base is not None else (os.getenv("URL_TRELLO") or "https://api.trello.com/1")
+        )
+        self.api_key = (api_key if api_key is not None else (os.getenv("TRELLO_API_KEY") or "")).strip()
+        self.token = (token if token is not None else (os.getenv("TRELLO_TOKEN") or "")).strip()
+        self.board_id = (
+            board_id if board_id is not None else (os.getenv("TRELLO_BOARD_ID") or "WIlXlusn")
+        ).strip()
+
+
+
 
         

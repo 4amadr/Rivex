@@ -1,9 +1,8 @@
 name: Rivex Daily ETL
 
 on:
-  schedule:
-    # 06:00 Horário de Brasília (UTC-3) todos os dias
-    - cron: '0 9 * * *'
+  # Execução diária migrada para 100% local (Agendador de Tarefas do Windows).
+  # Mantido apenas workflow_dispatch para eventual disparo manual.
   workflow_dispatch:
     inputs:
       pipeline:

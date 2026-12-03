@@ -233,6 +233,11 @@ def main() -> int:
         action="store_true",
         help="Exclui o schema dados_raw do dump e da migração.",
     )
+    parser.add_argument(
+        "--limpar-dump",
+        action="store_true",
+        help="Remove o arquivo SQL temporário de backups/ após restaurar com sucesso.",
+    )
     args = parser.parse_args()
 
     settings = carregar_settings()
@@ -270,6 +275,9 @@ def main() -> int:
 
     print(f"Restaurando schemas {schemas_existentes} no Supabase ({destino.host}) ...")
     restaurar_no_supabase(psql_bin, destino, arquivo_dump)
+    if args.limpar_dump and arquivo_dump.exists():
+        arquivo_dump.unlink()
+        print(f"Dump temporário removido: {arquivo_dump}")
     print("Migração para o Supabase concluída com sucesso.")
     return 0
 

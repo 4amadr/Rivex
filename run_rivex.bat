@@ -10,9 +10,16 @@ echo ================================================>> "logging_execution\syste
 echo [%date% %time%] Iniciando o Rivex...>> "logging_execution\system\scheduler\rivex_cron.log"
 
 ".venv\Scripts\python.exe" "main.py" --pipeline all >> "logging_execution\system\scheduler\rivex_cron.log" 2>&1
+set "ETL_CODE=%ERRORLEVEL%"
 
-set "EXIT_CODE=%ERRORLEVEL%"
+echo [%date% %time%] Iniciando sincronizacao Silver/Resumo para o Supabase...>> "logging_execution\system\scheduler\rivex_cron.log"
+".venv\Scripts\python.exe" "scripts\migrar_para_supabase.py" --executar --excluir-raw --limpar-dump >> "logging_execution\system\scheduler\rivex_cron.log" 2>&1
+set "SYNC_CODE=%ERRORLEVEL%"
 
-echo [%date% %time%] Execucao finalizada. Codigo: %EXIT_CODE%>> "logging_execution\system\scheduler\rivex_cron.log"
+set "EXIT_CODE=0"
+if not "%ETL_CODE%"=="0" set "EXIT_CODE=%ETL_CODE%"
+if not "%SYNC_CODE%"=="0" set "EXIT_CODE=%SYNC_CODE%"
+
+echo [%date% %time%] Execucao finalizada. ETL=%ETL_CODE% SYNC=%SYNC_CODE% Codigo=%EXIT_CODE%>> "logging_execution\system\scheduler\rivex_cron.log"
 
 exit /b %EXIT_CODE%

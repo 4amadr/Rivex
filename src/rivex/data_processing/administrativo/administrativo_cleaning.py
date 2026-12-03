@@ -7,6 +7,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.rivex.utils.infra_utils.parsers import parse_int_seguro
 from src.rivex.utils.logging_config import TransformLogger
 
 StatusCliente = Literal["ativo", "inativo", "cancelado"]
@@ -53,7 +54,7 @@ def extrair_tech_e_nome(titulo_card: str) -> Optional[tuple[int, str, str]]:
     if not nome:
         return None
     tech_formatada = f"{parte_base}#{parte_sub}"
-    tech_int = int(f"{parte_base}{parte_sub}")
+    tech_int = parse_int_seguro(f"{parte_base}{parte_sub}")
     return tech_int, tech_formatada, nome
 
 
@@ -91,10 +92,10 @@ def extrair_licencas_best_effort(card: dict[str, Any]) -> Optional[int]:
     for texto in fontes:
         m_total = _REGEX_TOTAL_LICENCAS.search(texto)
         if m_total:
-            return int(m_total.group(1))
+            return parse_int_seguro(m_total.group(1))
         m_ativo = _REGEX_TOTAL_ATIVO.search(texto)
         if m_ativo:
-            return int(m_ativo.group(1))
+            return parse_int_seguro(m_ativo.group(1))
     return None
 
 

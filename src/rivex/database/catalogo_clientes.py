@@ -23,12 +23,12 @@ class RepositorioCatalogoClientes:
         discador: str,
         tabela_alvo: str,
         view_ativos: Optional[str] = None,
-        schema: str = "clientes",
+        schema: str = "core",
         conexao_compartilhada: Optional[ConexaoDatabaseRivex] = None,
         db_settings: Optional[DatabaseSettings] = None,
     ) -> None:
         self.discador = (discador or "").strip().lower()
-        self.schema = (schema or "clientes").strip()
+        self.schema = (schema or "core").strip()
         self.tabela_alvo = (tabela_alvo or "").strip()
         self.view_ativos = (
             view_ativos.strip()
@@ -140,18 +140,6 @@ class RepositorioCatalogoClientes:
         except Exception as erro:
             self.conexao.rollback()
             self.load_log.registrar_erro_db(f"inicializar_catalogo_{self.discador}", erro)
-            raise
-
-    def carregar_mapa_ids(self, apenas_ativos: bool = False) -> dict[str, int]:
-        """Retorna mapeamento ``{equipe: id}`` persistido no catálogo do discador."""
-        origem = self._ident_view if apenas_ativos else self._ident_tabela
-        query = sql.SQL("SELECT equipe, id FROM {origem} ORDER BY equipe;").format(origem=origem)
-        try:
-            self.cursor.execute(query)
-            return {equipe: int(cliente_id) for equipe, cliente_id in self.cursor.fetchall()}
-        except Exception as erro:
-            self.conexao.rollback()
-            self.load_log.registrar_erro_db(f"carregar_mapa_ids_{self.discador}", erro)
             raise
 
     def garantir_id_cliente(self, equipe: str, nome_fila: Optional[str] = None) -> int:

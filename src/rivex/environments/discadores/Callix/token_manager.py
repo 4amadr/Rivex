@@ -50,7 +50,10 @@ class GerenciadorTokensCallix:
                 )
 
             if validar:
-                self._validar_token(cliente["url"], token_norm)
+                if self._validar_token(cliente["url"], token_norm) is False:
+                    raise ErroAutenticacao(
+                        f"Token rejeitado pelo validador para a equipe '{equipe_norm}'."
+                    )
 
             atualizado = catalogo.atualizar_token_cliente(equipe_norm, token_norm)
             if not atualizado:
@@ -77,7 +80,8 @@ class GerenciadorTokensCallix:
             equipe = item["cliente"]
             url = item["url"]
             try:
-                self._validar_token(url, item["token"])
+                if self._validar_token(url, item["token"]) is False:
+                    raise ErroAutenticacao("Token inválido segundo o validador.")
                 validos.append({"equipe": equipe, "url": url, "token_status": "valid"})
             except ErroAutenticacao as erro:
                 invalidos.append(

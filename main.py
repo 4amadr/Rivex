@@ -10,6 +10,7 @@ from src.rivex.domain.registros import PipelineProtocol, ResumoExecucao
 from src.rivex.pipeline.pipeline_discador.pipeline_callix import PipelineCallix
 from src.rivex.pipeline.pipeline_discador.pipeline_ipbox import PipelineIpbox
 from src.rivex.pipeline.pipeline_discador.pipeline_vonix import PipelineVonix
+from src.rivex.pipeline.pipeline_operadora.pipeline_pentagono import PipelinePentagono
 from src.rivex.pipeline.pipeline_operadora.pipeline_venditore import PipelineVenditore
 from src.rivex.utils.infra_utils.date_config import DateConfig
 from src.rivex.utils.infra_utils.execution_timer import CronometroPipelines
@@ -21,8 +22,11 @@ PIPELINES: dict[str, type] = {
     "callix": PipelineCallix,
     "ipbox": PipelineIpbox,
     "vonix": PipelineVonix,
+    "pentagono": PipelinePentagono,
     "venditore": PipelineVenditore,
 }
+
+PIPELINES_INATIVAS: frozenset[str] = frozenset({"venditore"})
 
 
 def _parse_data(valor: str) -> date:
@@ -71,7 +75,11 @@ def main() -> int:
     data_ref = args.data or DateConfig.ontem()
 
     settings = carregar_settings(args.pipeline)
-    alvos = list(PIPELINES.keys()) if args.pipeline == "all" else [args.pipeline]
+    alvos = (
+        [nome for nome in PIPELINES.keys() if nome not in PIPELINES_INATIVAS]
+        if args.pipeline == "all"
+        else [args.pipeline]
+    )
 
     cronometro = CronometroPipelines()
 
@@ -82,8 +90,10 @@ def main() -> int:
         try:
             with cronometro.medir_pipeline(nome):
                 resumo = _executar_pipeline(nome, pipeline_cls, settings, data_ref)
-            if len(resumo.falhas) > settings.max_falhas_pipeline or (
-                resumo.total > 0 and resumo.persistidos == 0
+            if (
+                resumo.erro_fatal is not None
+                or len(resumo.falhas) > settings.max_falhas_pipeline
+                or (resumo.total > 0 and resumo.persistidos == 0)
             ):
                 houve_falha_critica = True
                 status_pipelines[nome] = "falha"

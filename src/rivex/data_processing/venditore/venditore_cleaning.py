@@ -21,6 +21,7 @@ from src.rivex.utils.logging_config import TransformLogger
 class RegistroVenditore(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    operadora: str = Field(default="venditore", min_length=1)
     tech: int = Field(..., ge=0)
     linha_ip: str = Field(..., min_length=1)
     data: date
@@ -34,8 +35,9 @@ class RegistroVenditore(BaseModel):
 
 
 class VenditoreCleaning:
-    def __init__(self) -> None:
-        self.transform_log = TransformLogger("venditore")
+    def __init__(self, operadora: str = "venditore") -> None:
+        self.operadora = (operadora or "venditore").strip().lower() or "venditore"
+        self.transform_log = TransformLogger(self.operadora)
 
     def limpar_html_pagina(self, html: str, data_ref: date) -> list[RegistroVenditore]:
         tabela = parsear_html(html).select_one("table#tblMain")
@@ -59,6 +61,7 @@ class VenditoreCleaning:
 
             registros.append(
                 RegistroVenditore(
+                    operadora=self.operadora,
                     tech=tech,
                     linha_ip=linha_ip,
                     data=data_ref,

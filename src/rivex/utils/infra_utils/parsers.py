@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import math
 import re
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 _VALORES_VAZIOS = frozenset({"", "-", "--", "—", "n/a", "na", "null", "none"})
 _REGEX_MIN_SEG = re.compile(r"^\s*([\d\.]+)\s*min\s*(\d+)\s*seg\s*$", re.IGNORECASE)
+_REGEX_MILHAR_PTBR = re.compile(r"^[+-]?[1-9]\d{0,2}(?:\.\d{3})+$")
+_REGEX_MILHAR_EN = re.compile(r"^[+-]?[1-9]\d{0,2}(?:,\d{3})+$")
 
 
 def _normalizar_texto_numerico(valor: str) -> str | None:
@@ -14,9 +16,9 @@ def _normalizar_texto_numerico(valor: str) -> str | None:
     if texto.lower() in _VALORES_VAZIOS:
         return None
 
-    # Formato Vonix '5.50% 952': usa apenas o valor absoluto final.
+    # Formato Vonix '5.50% 952' ou '5.50 % 952': usa apenas o valor absoluto final.
     tokens = texto.split()
-    if len(tokens) > 1 and "%" in tokens[0]:
+    if len(tokens) > 1 and ("%" in tokens[0] or (len(tokens) > 2 and tokens[1] == "%")):
         texto = tokens[-1]
 
     texto = texto.rstrip("%").strip()
@@ -29,7 +31,12 @@ def _normalizar_texto_numerico(valor: str) -> str | None:
         else:
             texto = texto.replace(",", "")
     elif "," in texto:
-        texto = texto.replace(",", ".")
+        if _REGEX_MILHAR_EN.match(texto):
+            texto = texto.replace(",", "")
+        else:
+            texto = texto.replace(",", ".")
+    elif _REGEX_MILHAR_PTBR.match(texto):
+        texto = texto.replace(".", "")
 
     return texto
 
@@ -96,10 +103,20 @@ def parse_int_ptbr(texto: str, default: int = 0) -> int:
 
 
 def parse_decimal_ptbr(texto: str, default: Decimal = Decimal("0.00")) -> Decimal:
-    limpo = (texto or "").strip().replace(".", "").replace(",", ".")
-    if not limpo:
+    bruto = (texto or "").strip()
+    if not bruto or bruto.lower() in _VALORES_VAZIOS:
         return default
-    return Decimal(limpo).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    bruto = re.sub(r"(?i)^r\$\s*", "", bruto).strip()
+    if not bruto or bruto.lower() in _VALORES_VAZIOS:
+        return default
+    limpo = bruto.replace(".", "").replace(",", ".")
+    try:
+        valor = Decimal(limpo)
+        if not valor.is_finite():
+            return default
+        return valor.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return default
 
 
 def parse_duracao_min_seg(texto: str) -> int | None:

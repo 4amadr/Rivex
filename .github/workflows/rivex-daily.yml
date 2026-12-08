@@ -15,6 +15,7 @@ on:
           - callix
           - ipbox
           - vonix
+          - pentagono
           - venditore
       data:
         description: "Data de referência (YYYY-MM-DD). Deixe vazio para D-1 (ontem)"
@@ -68,10 +69,15 @@ jobs:
           URL_VENDITORE: ${{ secrets.URL_VENDITORE }}
           LOGIN_VENDITORE: ${{ secrets.LOGIN_VENDITORE }}
           SENHA_VENDITORE: ${{ secrets.SENHA_VENDITORE }}
+          URL_PENTAGONO: ${{ secrets.URL_PENTAGONO }}
+          LOGIN_PENTAGONO: ${{ secrets.LOGIN_PENTAGONO }}
+          SENHA_PENTAGONO: ${{ secrets.SENHA_PENTAGONO }}
           MAX_FALHAS_PIPELINE: ${{ secrets.MAX_FALHAS_PIPELINE || '0' }}
+          INPUT_PIPELINE: ${{ github.event.inputs.pipeline || 'all' }}
+          INPUT_DATA_REF: ${{ github.event.inputs.data }}
         run: |
-          PIPELINE="${{ github.event.inputs.pipeline || 'all' }}"
-          DATA_REF="${{ github.event.inputs.data }}"
+          PIPELINE="${INPUT_PIPELINE:-all}"
+          DATA_REF="${INPUT_DATA_REF:-}"
           if [ -n "$DATA_REF" ]; then
             python main.py --pipeline "$PIPELINE" --data "$DATA_REF"
           else

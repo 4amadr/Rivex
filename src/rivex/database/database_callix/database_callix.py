@@ -14,42 +14,46 @@ class DatabaseCallix:
         db_settings: Optional[DatabaseSettings] = None,
     ) -> None:
         self.query_criar_tabela_chamadas = """
-            CREATE TABLE IF NOT EXISTS dados_discador.chamadas_cliente_callix (
-                id INTEGER NOT NULL,
+            CREATE TABLE IF NOT EXISTS core.chamadas_cliente (
+                discador TEXT NOT NULL,
+                id INTEGER,
+                tech INTEGER NOT NULL DEFAULT 0,
                 equipe TEXT NOT NULL,
                 data DATE NOT NULL,
                 chamadas INTEGER NOT NULL,
                 completas INTEGER NOT NULL,
                 recusadas INTEGER NOT NULL,
                 abandonadas INTEGER NOT NULL,
-                agressividade FLOAT NOT NULL,
+                agressividade DOUBLE PRECISION NOT NULL DEFAULT 0,
                 operadores_contratados INTEGER NOT NULL DEFAULT 0,
                 valor_cliente NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
                 rota_cliente TEXT,
-                PRIMARY KEY (id, data)
+                PRIMARY KEY (discador, tech, equipe, data)
             );
         """
         self.query_criar_tabela_agentes = """
-            CREATE TABLE IF NOT EXISTS dados_discador.chamadas_agente_callix (
-                id INTEGER NOT NULL,
+            CREATE TABLE IF NOT EXISTS core.chamadas_agente (
+                discador TEXT NOT NULL,
+                id INTEGER,
+                tech INTEGER NOT NULL DEFAULT 0,
                 equipe TEXT NOT NULL,
                 data DATE NOT NULL,
                 nome_agente TEXT NOT NULL,
                 chamadas_agente INTEGER NOT NULL,
-                PRIMARY KEY (id, data, nome_agente)
+                PRIMARY KEY (discador, tech, equipe, data, nome_agente)
             );
         """
         self.query_chamadas = """
-            INSERT INTO dados_discador.chamadas_cliente_callix (
-                id, equipe, data, chamadas, completas, recusadas,
+            INSERT INTO core.chamadas_cliente (
+                discador, id, tech, equipe, data, chamadas, completas, recusadas,
                 abandonadas, agressividade, operadores_contratados, valor_cliente, rota_cliente
             )
             VALUES (
-                %(id)s, %(cliente)s, %(data)s, %(chamadas)s, %(aceitas)s,
+                'callix', %(id)s, %(tech)s, %(cliente)s, %(data)s, %(chamadas)s, %(aceitas)s,
                 %(recusadas)s, %(abandonadas)s, %(agressividade)s,
                 %(operadores_contratados)s, %(lucro_empresa)s, %(rota_cliente)s
             )
-            ON CONFLICT (id, data) DO UPDATE SET
+            ON CONFLICT (discador, id, data) DO UPDATE SET
                 equipe = EXCLUDED.equipe,
                 chamadas = EXCLUDED.chamadas,
                 completas = EXCLUDED.completas,
@@ -61,13 +65,13 @@ class DatabaseCallix:
                 rota_cliente = EXCLUDED.rota_cliente;
         """
         self.query_agentes = """
-            INSERT INTO dados_discador.chamadas_agente_callix (
-                id, equipe, data, nome_agente, chamadas_agente
+            INSERT INTO core.chamadas_agente (
+                discador, id, tech, equipe, data, nome_agente, chamadas_agente
             )
             VALUES (
-                %(id)s, %(cliente)s, %(data)s, %(nome_operador)s, %(chamada_aceita)s
+                'callix', %(id)s, %(tech)s, %(cliente)s, %(data)s, %(nome_operador)s, %(chamada_aceita)s
             )
-            ON CONFLICT (id, data, nome_agente) DO UPDATE SET
+            ON CONFLICT (discador, id, data, nome_agente) DO UPDATE SET
                 equipe = EXCLUDED.equipe,
                 chamadas_agente = EXCLUDED.chamadas_agente;
         """
@@ -82,6 +86,10 @@ class DatabaseCallix:
         self.db.criar_tabelas(
             query_tabela_chamadas=self.query_criar_tabela_chamadas,
             query_tabela_agentes=self.query_criar_tabela_agentes,
+            migracoes=[
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_core_chamadas_cliente_discador_id_data ON core.chamadas_cliente (discador, id, data);",
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_core_chamadas_agente_discador_id_data_agente ON core.chamadas_agente (discador, id, data, nome_agente);",
+            ],
         )
 
     def db_callix(self, dados_chamadas: ClienteRegistro, agentes: list[OperadorRegistro]) -> None:
@@ -93,8 +101,8 @@ class DatabaseCallix:
             if tem_operador_real:
                 self.db.cursor.execute(
                     """
-                    DELETE FROM dados_discador.chamadas_agente_callix
-                    WHERE id = %s AND data = %s AND nome_agente = 'sem agente';
+                    DELETE FROM core.chamadas_agente
+                    WHERE discador = 'callix' AND id = %s AND data = %s AND nome_agente = 'sem agente';
                     """,
                     (dados_chamadas.id, dados_chamadas.data),
                 )

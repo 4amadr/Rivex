@@ -151,7 +151,7 @@ class PipelineCallix:
         )
 
     def executar(self, data: Optional[date] = None) -> ResumoExecucao:
-        data_ref = data or self.data_selecionada
+        data_ref = data or DateConfig.ontem()
         extracao = self.extrair(data_ref)
         clientes_ativos: list[dict[str, Any]] = extracao.dados_brutos["clientes_ativos"]
         resultados: list[dict[str, Any]] = extracao.dados_brutos["resultados"]
@@ -183,6 +183,7 @@ class PipelineCallix:
 
         resumo = ResumoExecucao(
             pipeline=self.nome,
+            data=data_ref,
             total=len(clientes_ativos),
             persistidos=persistidos,
             falhas=falhas,

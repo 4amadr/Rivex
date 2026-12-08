@@ -1,20 +1,14 @@
--- Migração idempotente: tabela ponte clientes.equipe_tech + views de resumo com custos confiáveis
--- Liga clientes.clientes_cadastrados (PK: tech) às equipes de:
---   - dados_discador.chamadas_cliente_vonix
---   - dados_discador.chamadas_cliente_callix
---   - dados_discador.chamadas_cliente_ipbox
---
--- Uso:
---   psql -h <HOST_DB> -U <USER_DB> -d <DATABASE_CONTECH> -f scripts/vincular_equipe_tech.sql
+-- Migração idempotente: tabela ponte core.equipe_tech + views de resumo (Gold) lendo de core.*
+-- Liga core.clientes_cadastrados (PK: tech) às equipes de core.chamadas_cliente e core.chamadas_agente.
 
-CREATE SCHEMA IF NOT EXISTS clientes;
+CREATE SCHEMA IF NOT EXISTS core;
 CREATE SCHEMA IF NOT EXISTS resumo;
 
--- 1. Tabela ponte (PK: discador + equipe; FK: tech -> clientes.clientes_cadastrados.tech)
-CREATE TABLE IF NOT EXISTS clientes.equipe_tech (
+-- 1. Tabela ponte core.equipe_tech
+CREATE TABLE IF NOT EXISTS core.equipe_tech (
     discador TEXT NOT NULL CHECK (discador IN ('vonix', 'callix', 'ipbox')),
     equipe TEXT NOT NULL,
-    tech INTEGER REFERENCES clientes.clientes_cadastrados (tech)
+    tech INTEGER REFERENCES core.clientes_cadastrados (tech)
         ON UPDATE CASCADE
         ON DELETE SET NULL,
     origem_vinculo TEXT NOT NULL DEFAULT 'pendente',
@@ -24,13 +18,10 @@ CREATE TABLE IF NOT EXISTS clientes.equipe_tech (
     PRIMARY KEY (discador, equipe)
 );
 
-CREATE INDEX IF NOT EXISTS idx_equipe_tech_tech
-    ON clientes.equipe_tech (tech);
+CREATE INDEX IF NOT EXISTS idx_core_equipe_tech_tech ON core.equipe_tech (tech);
+CREATE INDEX IF NOT EXISTS idx_core_equipe_tech_equipe ON core.equipe_tech (equipe);
 
-CREATE INDEX IF NOT EXISTS idx_equipe_tech_equipe
-    ON clientes.equipe_tech (equipe);
-
--- 2. View unificada de chamadas dos 3 discadores resolvida via clientes.equipe_tech + clientes_cadastrados
+-- 2. View resumo.vw_resumo_clientes lendo de core.chamadas_cliente
 CREATE OR REPLACE VIEW resumo.vw_resumo_clientes AS
 SELECT
     COALESCE(et.tech, NULLIF(c.tech, 0), 0) AS tech_cliente,
@@ -41,93 +32,30 @@ SELECT
     c.recusadas,
     c.abandonadas,
     c.agressividade
-FROM dados_discador.chamadas_cliente_callix c
-LEFT JOIN clientes.equipe_tech et
-    ON et.discador = 'callix' AND et.equipe = btrim(c.equipe)
-LEFT JOIN clientes.clientes_cadastrados cc
-    ON cc.tech = et.tech
-UNION ALL
-SELECT
-    COALESCE(et.tech, NULLIF(i.tech_cliente, 0), 0) AS tech_cliente,
-    COALESCE(cc.cliente_nome, btrim(i.equipe)) AS cliente_nome,
-    i.data,
-    i.chamadas,
-    i.completas,
-    i.recusadas,
-    i.abandonadas,
-    i.agressividade
-FROM dados_discador.chamadas_cliente_ipbox i
-LEFT JOIN clientes.equipe_tech et
-    ON et.discador = 'ipbox' AND et.equipe = btrim(i.equipe)
-LEFT JOIN clientes.clientes_cadastrados cc
-    ON cc.tech = et.tech
-UNION ALL
-SELECT
-    COALESCE(et.tech, NULLIF(v.tech_cliente, 0), 0) AS tech_cliente,
-    COALESCE(cc.cliente_nome, btrim(v.equipe)) AS cliente_nome,
-    v.data,
-    v.chamadas,
-    v.completas,
-    v.recusadas,
-    v.abandonadas,
-    v.agressividade
-FROM dados_discador.chamadas_cliente_vonix v
-LEFT JOIN clientes.equipe_tech et
-    ON et.discador = 'vonix' AND et.equipe = btrim(v.equipe)
-LEFT JOIN clientes.clientes_cadastrados cc
-    ON cc.tech = et.tech;
+FROM core.chamadas_cliente c
+LEFT JOIN core.equipe_tech et
+    ON et.discador = c.discador AND et.equipe = btrim(c.equipe)
+LEFT JOIN core.clientes_cadastrados cc
+    ON cc.tech = COALESCE(et.tech, NULLIF(c.tech, 0));
 
--- 2b. View unificada de agentes dos 3 discadores resolvida via clientes.equipe_tech + clientes_cadastrados
+-- 2b. View unificada de agentes lendo de core.chamadas_agente
 CREATE OR REPLACE VIEW resumo.vw_resumo_agentes AS
-WITH base_unificada AS (
-    SELECT
-        COALESCE(et.tech, NULLIF(a.tech, 0), 0) AS tech,
-        COALESCE(cc.cliente_nome, btrim(a.equipe)) AS cliente_nome,
-        a.data,
-        a.nome_agente,
-        a.chamadas_agente
-    FROM dados_discador.chamadas_agente_callix a
-    LEFT JOIN clientes.equipe_tech et
-        ON et.discador = 'callix' AND et.equipe = btrim(a.equipe)
-    LEFT JOIN clientes.clientes_cadastrados cc
-        ON cc.tech = et.tech
-    UNION ALL
-    SELECT
-        COALESCE(et.tech, NULLIF(a.tech, 0), 0) AS tech,
-        COALESCE(cc.cliente_nome, btrim(a.equipe)) AS cliente_nome,
-        a.data,
-        a.nome_agente,
-        a.chamadas_agente
-    FROM dados_discador.chamadas_agente_ipbox a
-    LEFT JOIN clientes.equipe_tech et
-        ON et.discador = 'ipbox' AND et.equipe = btrim(a.equipe)
-    LEFT JOIN clientes.clientes_cadastrados cc
-        ON cc.tech = et.tech
-    UNION ALL
-    SELECT
-        COALESCE(et.tech, NULLIF(a.tech, 0), 0) AS tech,
-        COALESCE(cc.cliente_nome, btrim(a.equipe)) AS cliente_nome,
-        a.data,
-        a.nome_agente,
-        a.chamadas_agente
-    FROM dados_discador.chamadas_agente_vonix a
-    LEFT JOIN clientes.equipe_tech et
-        ON et.discador = 'vonix' AND et.equipe = btrim(a.equipe)
-    LEFT JOIN clientes.clientes_cadastrados cc
-        ON cc.tech = et.tech
-)
 SELECT
-    tech,
-    cliente_nome,
-    data,
-    nome_agente,
-    chamadas_agente
-FROM base_unificada
-WHERE nome_agente !~~* '%gestor%'::text
-  AND TRIM(BOTH FROM lower(nome_agente)) <> 'sem agentes'::text
-  AND chamadas_agente >= 4;
+    COALESCE(et.tech, NULLIF(a.tech, 0), 0) AS tech,
+    COALESCE(cc.cliente_nome, btrim(a.equipe)) AS cliente_nome,
+    a.data,
+    a.nome_agente,
+    a.chamadas_agente
+FROM core.chamadas_agente a
+LEFT JOIN core.equipe_tech et
+    ON et.discador = a.discador AND et.equipe = btrim(a.equipe)
+LEFT JOIN core.clientes_cadastrados cc
+    ON cc.tech = COALESCE(et.tech, NULLIF(a.tech, 0))
+WHERE a.nome_agente !~~* '%gestor%'::text
+  AND TRIM(BOTH FROM lower(a.nome_agente)) NOT IN ('sem agente', 'sem agentes')
+  AND a.chamadas_agente >= 4;
 
--- 3. View de custos Venditore (nome canônico por tech + métricas consolidadas dos discadores)
+-- 3. View de custos Venditore lendo de core.custos_operadora
 CREATE OR REPLACE VIEW resumo.view_op_venditore AS
 WITH clientes_summary AS (
     SELECT
@@ -141,7 +69,7 @@ WITH clientes_summary AS (
         (sum(COALESCE(vw_resumo_clientes.chamadas, 0)))::integer AS chamadas,
         (sum(COALESCE(vw_resumo_clientes.completas, 0)))::integer AS completas,
         (sum(COALESCE(vw_resumo_clientes.abandonadas, 0)))::integer AS abandonadas,
-        avg(NULLIF(vw_resumo_clientes.agressividade, (0)::double precision)) AS agressividade
+        avg(NULLIF(vw_resumo_clientes.agressividade, 0::double precision)) AS agressividade
     FROM resumo.vw_resumo_clientes
     WHERE vw_resumo_clientes.tech_cliente > 0
     GROUP BY vw_resumo_clientes.tech_cliente, vw_resumo_clientes.data
@@ -165,54 +93,47 @@ SELECT
         c.cliente_nome
     ) AS cliente_nome,
     o.data,
-    COALESCE(o.custo, (0)::numeric) AS custo_total,
-    COALESCE(o.minutagem, (0)::numeric) AS minutagem_total,
+    COALESCE(o.custo, 0::numeric) AS custo_total,
+    COALESCE(o.minutagem, 0::numeric) AS minutagem_total,
     COALESCE(c.chamadas, 0) AS chamadas_totais,
     COALESCE(c.completas, 0) AS chamadas_completas,
     COALESCE(c.abandonadas, 0) AS chamadas_abandonadas,
-    COALESCE(c.agressividade, (0)::double precision) AS agressividade_configurada,
-    COALESCE(a.agentes_validos, (0)::bigint) AS agentes_validos,
-    round(((o.custo * 1.0) / NULLIF(o.minutagem, (0)::numeric)), 4) AS custo_por_minuto,
+    COALESCE(c.agressividade, 0::double precision) AS agressividade_configurada,
+    COALESCE(a.agentes_validos, 0::bigint) AS agentes_validos,
+    round(((o.custo * 1.0) / NULLIF(o.minutagem, 0::numeric)), 4) AS custo_por_minuto,
     round(((o.custo * 1.0) / (NULLIF(c.completas, 0))::numeric), 2) AS custo_por_completada,
     round(((o.custo * 1.0) / (NULLIF(a.agentes_validos, 0))::numeric), 2) AS custo_por_agente_valido,
     round(((o.minutagem * 1.0) / (NULLIF(c.chamadas, 0))::numeric), 2) AS duracao_media_por_chamada,
-    round((((c.agressividade * (1.0)::double precision) / (NULLIF(a.agentes_validos, 0))::double precision))::numeric, 2) AS agressividade_por_agente_valido,
-    round(((((o.custo * 1.0))::double precision / NULLIF(c.agressividade, (0)::double precision)))::numeric, 2) AS custo_por_agressividade,
+    round((((c.agressividade * 1.0::double precision) / (NULLIF(a.agentes_validos, 0))::double precision))::numeric, 2) AS agressividade_por_agente_valido,
+    round(((((o.custo * 1.0))::double precision / NULLIF(c.agressividade, 0::double precision)))::numeric, 2) AS custo_por_agressividade,
     round((((o.custo * 1.0) / (NULLIF(c.chamadas, 0))::numeric) * (c.abandonadas)::numeric), 2) AS custo_desperdicado_abandono,
     COALESCE(o.chamadas_tarifadas, 0) AS chamadas_tarifadas
-FROM dados_operadora.venditore o
-LEFT JOIN clientes.clientes_cadastrados cc
+FROM core.custos_operadora o
+LEFT JOIN core.clientes_cadastrados cc
     ON cc.tech = o.tech
-LEFT JOIN clientes.de_para_tech dp
+LEFT JOIN core.de_para_tech dp
     ON dp.tech = o.tech
 LEFT JOIN clientes_summary c
     ON o.tech = c.tech AND o.data = c.data
 LEFT JOIN agentes_validos_summary a
     ON o.tech = a.tech AND o.data = a.data
-WHERE COALESCE(o.custo, (0)::numeric) > (0)::numeric
-   OR COALESCE(o.minutagem, (0)::numeric) > (0)::numeric;
+WHERE COALESCE(lower(btrim(o.operadora)), 'venditore') = 'venditore'
+  AND (
+    COALESCE(o.custo, 0::numeric) > 0::numeric
+    OR COALESCE(o.minutagem, 0::numeric) > 0::numeric
+  );
 
--- 4. View unificada de custos das Operadoras (Agitel + Venditore) com nome_operadora e custo_pa
+-- 4. View unificada de custos das Operadoras lendo de core.custos_operadora
 DROP VIEW IF EXISTS resumo.vw_resumo_operadora;
 CREATE VIEW resumo.vw_resumo_operadora AS
 WITH operadoras_unificadas AS (
     SELECT
-        'Agitel'::text AS nome_operadora,
+        initcap(COALESCE(NULLIF(btrim(o.operadora), ''), 'venditore'))::text AS nome_operadora,
         o.tech,
         o.data,
         COALESCE(o.custo, 0::numeric) AS custo,
         COALESCE(o.minutagem, 0::numeric) AS minutagem
-    FROM dados_operadora.dados_operadora_agitel o
-    WHERE COALESCE(o.custo, 0::numeric) > 0::numeric
-       OR COALESCE(o.minutagem, 0::numeric) > 0::numeric
-    UNION ALL
-    SELECT
-        'Venditore'::text AS nome_operadora,
-        o.tech,
-        o.data,
-        COALESCE(o.custo, 0::numeric) AS custo,
-        COALESCE(o.minutagem, 0::numeric) AS minutagem
-    FROM dados_operadora.venditore o
+    FROM core.custos_operadora o
     WHERE COALESCE(o.custo, 0::numeric) > 0::numeric
        OR COALESCE(o.minutagem, 0::numeric) > 0::numeric
 ),
@@ -221,7 +142,7 @@ techs_dedicadas_operadora_dia AS (
         o.data,
         o.tech
     FROM operadoras_unificadas o
-    LEFT JOIN clientes.de_para_tech dp
+    LEFT JOIN core.de_para_tech dp
         ON dp.tech = o.tech
     WHERE COALESCE(dp.tipo, ''::text) <> 'geral'::text
 ),
@@ -311,9 +232,9 @@ SELECT
     COALESCE(ROUND((((o.custo * 1.0)::double precision) / NULLIF(c.agressividade, 0::double precision))::numeric, 2), 0::numeric) AS custo_por_agressividade,
     COALESCE(ROUND(((o.custo * 1.0) / (NULLIF(c.chamadas, 0))::numeric) * (c.abandonadas)::numeric, 2), 0::numeric) AS custo_desperdicado_abandono
 FROM operadoras_unificadas o
-LEFT JOIN clientes.clientes_cadastrados cc
+LEFT JOIN core.clientes_cadastrados cc
     ON cc.tech = o.tech
-LEFT JOIN clientes.de_para_tech dp
+LEFT JOIN core.de_para_tech dp
     ON dp.tech = o.tech
 LEFT JOIN clientes_summary c
     ON o.tech = c.tech AND o.data = c.data

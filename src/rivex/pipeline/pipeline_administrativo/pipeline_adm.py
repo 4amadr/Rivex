@@ -71,6 +71,7 @@ class PipelineAdm:
         )
         return ResumoExecucao(
             pipeline=self.nome,
+            data=data_ref,
             total=total,
             persistidos=persistidos,
             falhas=[],

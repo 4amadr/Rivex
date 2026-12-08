@@ -68,11 +68,13 @@ class IpboxAuthClient:
         self._autenticado = False
 
     def autenticar(self) -> requests.Session:
+        self._autenticado = False
         resposta = self.http.req_post(
             url=self.urls.login(),
             headers=headers_ipbox(),
             payload=payload_login_ipbox(self.login, self.senha),
         )
+        validar_resposta_http(resposta, tipo_esperado="html", contexto=f"url={self.urls.login()}")
         corpo = (resposta.text or "").lower()
         if "autenticacao.php" in (resposta.url or "").lower() and "dologin" in corpo:
             raise ErroAutenticacao("Falha na autenticação do IPBox: credenciais inválidas.")
@@ -88,6 +90,7 @@ class IpboxAuthClient:
             payload=params or {},
         )
         if "autenticacao.php" in (resposta.url or "").lower():
+            self._autenticado = False
             raise ErroAutenticacao("Sessão IPBox expirada ou não autenticada.")
         return validar_resposta_http(resposta, tipo_esperado="html", contexto=f"url={url}")
 
@@ -134,21 +137,6 @@ class ColetaHtmlIpbox:
 
     def coletar_usuarios(self) -> str:
         return self.auth.req_html(self.urls.list_usuario(), params=PAYLOAD_GET_USUARIOS).text
-
-    def coletar_por_ids(self, filas: list[dict[str, str]]) -> dict[str, dict[str, str]]:
-        list_usuario_html = self.coletar_usuarios()
-        coletados: dict[str, dict[str, str]] = {}
-
-        for fila in filas:
-            fila_id = fila["id_fila"]
-            nome_fila = fila["nome_fila"]
-            coletados[nome_fila] = {
-                "id_fila": fila_id,
-                "edit_fila_html": self.coletar_edit_fila(fila_id),
-                "list_usuario_html": list_usuario_html,
-            }
-
-        return coletados
 
 
 class ColetaApiIpbox:

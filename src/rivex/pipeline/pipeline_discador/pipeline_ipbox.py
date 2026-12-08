@@ -31,7 +31,7 @@ class PipelineIpbox:
     nome = "ipbox"
 
     def __init__(self, settings: Optional[Settings] = None):
-        load_dotenv()
+        load_dotenv(interpolate=False)
         self.settings = settings
         self.log = PipelineLogger("ipbox")
         self.transform_log = TransformLogger("ipbox")
@@ -187,6 +187,7 @@ class PipelineIpbox:
 
         resumo = ResumoExecucao(
             pipeline=self.nome,
+            data=data_ref,
             total=len(filas_ativas),
             persistidos=persistidos,
             falhas=falhas,

@@ -15,11 +15,7 @@ from src.rivex.data_processing.administrativo.equipe_tech_matcher import (
 from src.rivex.database.config_database import ConexaoDatabaseRivex
 from src.rivex.utils.logging_config import LoadLogger
 
-_TABELAS_DISCADORES: tuple[tuple[DiscadorNome, str, str], ...] = (
-    ("vonix", "dados_discador.chamadas_cliente_vonix", "tech_cliente"),
-    ("callix", "dados_discador.chamadas_cliente_callix", "tech"),
-    ("ipbox", "dados_discador.chamadas_cliente_ipbox", "tech_cliente"),
-)
+_DISCADORES_SUPORTADOS: tuple[DiscadorNome, ...] = ("vonix", "callix", "ipbox")
 
 QUERY_VIEW_RESUMO_CLIENTES = """
 CREATE OR REPLACE VIEW resumo.vw_resumo_clientes AS
@@ -32,41 +28,29 @@ SELECT
     c.recusadas,
     c.abandonadas,
     c.agressividade
-FROM dados_discador.chamadas_cliente_callix c
-LEFT JOIN clientes.equipe_tech et
-    ON et.discador = 'callix' AND et.equipe = btrim(c.equipe)
-LEFT JOIN clientes.clientes_cadastrados cc
-    ON cc.tech = et.tech
-UNION ALL
+FROM core.chamadas_cliente c
+LEFT JOIN core.equipe_tech et
+    ON et.discador = c.discador AND et.equipe = btrim(c.equipe)
+LEFT JOIN core.clientes_cadastrados cc
+    ON cc.tech = COALESCE(et.tech, NULLIF(c.tech, 0));
+"""
+
+QUERY_VIEW_RESUMO_AGENTES = """
+CREATE OR REPLACE VIEW resumo.vw_resumo_agentes AS
 SELECT
-    COALESCE(et.tech, NULLIF(i.tech_cliente, 0), 0) AS tech_cliente,
-    COALESCE(cc.cliente_nome, btrim(i.equipe)) AS cliente_nome,
-    i.data,
-    i.chamadas,
-    i.completas,
-    i.recusadas,
-    i.abandonadas,
-    i.agressividade
-FROM dados_discador.chamadas_cliente_ipbox i
-LEFT JOIN clientes.equipe_tech et
-    ON et.discador = 'ipbox' AND et.equipe = btrim(i.equipe)
-LEFT JOIN clientes.clientes_cadastrados cc
-    ON cc.tech = et.tech
-UNION ALL
-SELECT
-    COALESCE(et.tech, NULLIF(v.tech_cliente, 0), 0) AS tech_cliente,
-    COALESCE(cc.cliente_nome, btrim(v.equipe)) AS cliente_nome,
-    v.data,
-    v.chamadas,
-    v.completas,
-    v.recusadas,
-    v.abandonadas,
-    v.agressividade
-FROM dados_discador.chamadas_cliente_vonix v
-LEFT JOIN clientes.equipe_tech et
-    ON et.discador = 'vonix' AND et.equipe = btrim(v.equipe)
-LEFT JOIN clientes.clientes_cadastrados cc
-    ON cc.tech = et.tech;
+    COALESCE(et.tech, NULLIF(a.tech, 0), 0) AS tech,
+    COALESCE(cc.cliente_nome, btrim(a.equipe)) AS cliente_nome,
+    a.data,
+    a.nome_agente,
+    a.chamadas_agente
+FROM core.chamadas_agente a
+LEFT JOIN core.equipe_tech et
+    ON et.discador = a.discador AND et.equipe = btrim(a.equipe)
+LEFT JOIN core.clientes_cadastrados cc
+    ON cc.tech = COALESCE(et.tech, NULLIF(a.tech, 0))
+WHERE a.nome_agente !~~* '%gestor%'::text
+  AND TRIM(BOTH FROM lower(a.nome_agente)) NOT IN ('sem agente', 'sem agentes')
+  AND a.chamadas_agente >= 4;
 """
 
 QUERY_VIEW_OP_VENDITORE = """
@@ -122,22 +106,46 @@ SELECT
     round(((((o.custo * 1.0))::double precision / NULLIF(c.agressividade, (0)::double precision)))::numeric, 2) AS custo_por_agressividade,
     round((((o.custo * 1.0) / (NULLIF(c.chamadas, 0))::numeric) * (c.abandonadas)::numeric), 2) AS custo_desperdicado_abandono,
     COALESCE(o.chamadas_tarifadas, 0) AS chamadas_tarifadas
-FROM dados_operadora.venditore o
-LEFT JOIN clientes.clientes_cadastrados cc
+FROM core.custos_operadora o
+LEFT JOIN core.clientes_cadastrados cc
     ON cc.tech = o.tech
-LEFT JOIN clientes.de_para_tech dp
+LEFT JOIN core.de_para_tech dp
     ON dp.tech = o.tech
 LEFT JOIN clientes_summary c
     ON o.tech = c.tech AND o.data = c.data
 LEFT JOIN agentes_validos_summary a
     ON o.tech = a.tech AND o.data = a.data
-WHERE COALESCE(o.custo, (0)::numeric) > (0)::numeric
-   OR COALESCE(o.minutagem, (0)::numeric) > (0)::numeric;
+WHERE COALESCE(lower(btrim(o.operadora)), 'venditore') = 'venditore'
+  AND (
+    COALESCE(o.custo, (0)::numeric) > (0)::numeric
+    OR COALESCE(o.minutagem, (0)::numeric) > (0)::numeric
+  );
 """
 
 QUERY_VIEW_RESUMO_OPERADORA = """
-CREATE OR REPLACE VIEW resumo.vw_resumo_operadora AS
-WITH clientes_summary AS (
+DROP VIEW IF EXISTS resumo.vw_resumo_operadora;
+CREATE VIEW resumo.vw_resumo_operadora AS
+WITH operadoras_unificadas AS (
+    SELECT
+        initcap(COALESCE(NULLIF(btrim(o.operadora), ''), 'venditore'))::text AS nome_operadora,
+        o.tech,
+        o.data,
+        COALESCE(o.custo, 0::numeric) AS custo,
+        COALESCE(o.minutagem, 0::numeric) AS minutagem
+    FROM core.custos_operadora o
+    WHERE COALESCE(o.custo, 0::numeric) > 0::numeric
+       OR COALESCE(o.minutagem, 0::numeric) > 0::numeric
+),
+techs_dedicadas_operadora_dia AS (
+    SELECT DISTINCT
+        o.data,
+        o.tech
+    FROM operadoras_unificadas o
+    LEFT JOIN core.de_para_tech dp
+        ON dp.tech = o.tech
+    WHERE COALESCE(dp.tipo, ''::text) <> 'geral'::text
+),
+clientes_summary AS (
     SELECT
         vw_resumo_clientes.tech_cliente AS tech,
         vw_resumo_clientes.data,
@@ -149,55 +157,90 @@ WITH clientes_summary AS (
         (sum(COALESCE(vw_resumo_clientes.chamadas, 0)))::integer AS chamadas,
         (sum(COALESCE(vw_resumo_clientes.completas, 0)))::integer AS completas,
         (sum(COALESCE(vw_resumo_clientes.abandonadas, 0)))::integer AS abandonadas,
-        avg(NULLIF(vw_resumo_clientes.agressividade, (0)::double precision)) AS agressividade
+        avg(NULLIF(vw_resumo_clientes.agressividade, 0::double precision)) AS agressividade
     FROM resumo.vw_resumo_clientes
     WHERE vw_resumo_clientes.tech_cliente > 0
     GROUP BY vw_resumo_clientes.tech_cliente, vw_resumo_clientes.data
 ),
-agentes_validos_summary AS (
+agentes_validos_base AS (
     SELECT
         vw_resumo_agentes.tech,
+        vw_resumo_agentes.cliente_nome,
         vw_resumo_agentes.data,
-        count(DISTINCT vw_resumo_agentes.nome_agente) AS agentes_validos
+        vw_resumo_agentes.nome_agente
     FROM resumo.vw_resumo_agentes
-    WHERE vw_resumo_agentes.nome_agente !~~ '%Gestor%'::text
+    WHERE vw_resumo_agentes.nome_agente !~~* '%gestor%'::text
       AND vw_resumo_agentes.chamadas_agente > 4
-    GROUP BY vw_resumo_agentes.tech, vw_resumo_agentes.data
+),
+agentes_validos_summary AS (
+    SELECT
+        tech,
+        data,
+        count(DISTINCT nome_agente) AS agentes_validos
+    FROM agentes_validos_base
+    GROUP BY tech, data
+),
+agentes_sem_tech_operadora AS (
+    SELECT
+        ab.data,
+        count(DISTINCT (ab.tech, ab.cliente_nome, ab.nome_agente)) AS agentes_validos_sem_tech
+    FROM agentes_validos_base ab
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM techs_dedicadas_operadora_dia tdo
+        WHERE tdo.data = ab.data
+          AND tdo.tech = ab.tech
+    )
+    GROUP BY ab.data
 )
 SELECT
+    o.nome_operadora,
     o.tech,
     COALESCE(
-        CASE WHEN dp.tipo = 'geral' THEN dp.nome_exibicao END,
+        CASE WHEN dp.tipo = 'geral'::text THEN dp.nome_exibicao END,
         cc.cliente_nome,
         dp.nome_exibicao,
         c.cliente_nome
     ) AS cliente_nome,
     o.data,
-    COALESCE(o.custo, (0)::numeric) AS custo_total,
-    COALESCE(o.minutagem, (0)::numeric) AS minutagem_total,
+    o.custo AS custo_total,
+    o.minutagem AS minutagem_total,
     COALESCE(c.chamadas, 0) AS chamadas_totais,
     COALESCE(c.completas, 0) AS chamadas_completas,
     COALESCE(c.abandonadas, 0) AS chamadas_abandonadas,
-    COALESCE(c.agressividade, (0)::double precision) AS agressividade_configurada,
-    COALESCE(a.agentes_validos, (0)::bigint) AS agentes_validos,
-    round(((o.custo * 1.0) / NULLIF(o.minutagem, (0)::numeric)), 4) AS custo_por_minuto,
-    round(((o.custo * 1.0) / (NULLIF(c.completas, 0))::numeric), 2) AS custo_por_completada,
-    round(((o.custo * 1.0) / (NULLIF(a.agentes_validos, 0))::numeric), 2) AS custo_por_agente_valido,
-    round(((o.minutagem * 1.0) / (NULLIF(c.chamadas, 0))::numeric), 2) AS duracao_media_por_chamada,
-    round((((c.agressividade * (1.0)::double precision) / (NULLIF(a.agentes_validos, 0))::double precision))::numeric, 2) AS agressividade_por_agente_valido,
-    round(((((o.custo * 1.0))::double precision / NULLIF(c.agressividade, (0)::double precision)))::numeric, 2) AS custo_por_agressividade,
-    round((((o.custo * 1.0) / (NULLIF(c.chamadas, 0))::numeric) * (c.abandonadas)::numeric), 2) AS custo_desperdicado_abandono
-FROM dados_operadora.dados_operadora_agitel o
-LEFT JOIN clientes.clientes_cadastrados cc
+    ROUND(COALESCE(c.agressividade, 0::double precision)::numeric, 1) AS agressividade_configurada,
+    COALESCE(a.agentes_validos, 0::bigint) AS agentes_validos,
+    NULLIF(
+        ROUND(
+            (o.custo * 1.0) / NULLIF(
+                CASE
+                    WHEN dp.tipo = 'geral'::text THEN ast.agentes_validos_sem_tech
+                    ELSE a.agentes_validos
+                END,
+                0
+            )::numeric,
+            2
+        ),
+        0::numeric
+    ) AS custo_pa,
+    COALESCE(ROUND((o.custo * 1.0) / NULLIF(o.minutagem, 0::numeric), 4), 0::numeric) AS custo_por_minuto,
+    COALESCE(ROUND((o.custo * 1.0) / (NULLIF(c.completas, 0))::numeric, 2), 0::numeric) AS custo_por_completada,
+    COALESCE(ROUND((o.custo * 1.0) / (NULLIF(a.agentes_validos, 0))::numeric, 2), 0::numeric) AS custo_por_agente_valido,
+    COALESCE(ROUND((o.minutagem * 1.0) / (NULLIF(c.chamadas, 0))::numeric, 2), 0::numeric) AS duracao_media_por_chamada,
+    COALESCE(ROUND(((c.agressividade * 1.0::double precision) / (NULLIF(a.agentes_validos, 0))::double precision)::numeric, 2), 0::numeric) AS agressividade_por_agente_valido,
+    COALESCE(ROUND((((o.custo * 1.0)::double precision) / NULLIF(c.agressividade, 0::double precision))::numeric, 2), 0::numeric) AS custo_por_agressividade,
+    COALESCE(ROUND(((o.custo * 1.0) / (NULLIF(c.chamadas, 0))::numeric) * (c.abandonadas)::numeric, 2), 0::numeric) AS custo_desperdicado_abandono
+FROM operadoras_unificadas o
+LEFT JOIN core.clientes_cadastrados cc
     ON cc.tech = o.tech
-LEFT JOIN clientes.de_para_tech dp
+LEFT JOIN core.de_para_tech dp
     ON dp.tech = o.tech
 LEFT JOIN clientes_summary c
     ON o.tech = c.tech AND o.data = c.data
 LEFT JOIN agentes_validos_summary a
     ON o.tech = a.tech AND o.data = a.data
-WHERE COALESCE(o.custo, (0)::numeric) > (0)::numeric
-   OR COALESCE(o.minutagem, (0)::numeric) > (0)::numeric;
+LEFT JOIN agentes_sem_tech_operadora ast
+    ON o.data = ast.data;
 """
 
 
@@ -216,7 +259,7 @@ class DatabaseEquipeTech:
         self.load_log = LoadLogger("administrativo")
 
         self.query_upsert = """
-            INSERT INTO clientes.equipe_tech (
+            INSERT INTO core.equipe_tech (
                 discador,
                 equipe,
                 tech,
@@ -239,19 +282,19 @@ class DatabaseEquipeTech:
                 origem_vinculo = EXCLUDED.origem_vinculo,
                 confianca = EXCLUDED.confianca,
                 atualizado_em = NOW()
-            WHERE clientes.equipe_tech.validado = FALSE
-              AND clientes.equipe_tech.origem_vinculo <> 'manual';
+            WHERE core.equipe_tech.validado = FALSE
+              AND core.equipe_tech.origem_vinculo <> 'manual';
         """
         self._criar_estrutura()
 
     def _criar_estrutura(self) -> None:
         queries = [
-            "CREATE SCHEMA IF NOT EXISTS clientes;",
+            "CREATE SCHEMA IF NOT EXISTS core;",
             """
-            CREATE TABLE IF NOT EXISTS clientes.equipe_tech (
+            CREATE TABLE IF NOT EXISTS core.equipe_tech (
                 discador TEXT NOT NULL CHECK (discador IN ('vonix', 'callix', 'ipbox')),
                 equipe TEXT NOT NULL,
-                tech INTEGER REFERENCES clientes.clientes_cadastrados (tech)
+                tech INTEGER REFERENCES core.clientes_cadastrados (tech)
                     ON UPDATE CASCADE
                     ON DELETE SET NULL,
                 origem_vinculo TEXT NOT NULL DEFAULT 'pendente',
@@ -261,8 +304,8 @@ class DatabaseEquipeTech:
                 PRIMARY KEY (discador, equipe)
             );
             """,
-            "CREATE INDEX IF NOT EXISTS idx_equipe_tech_tech ON clientes.equipe_tech (tech);",
-            "CREATE INDEX IF NOT EXISTS idx_equipe_tech_equipe ON clientes.equipe_tech (equipe);",
+            "CREATE INDEX IF NOT EXISTS idx_core_equipe_tech_tech ON core.equipe_tech (tech);",
+            "CREATE INDEX IF NOT EXISTS idx_core_equipe_tech_equipe ON core.equipe_tech (equipe);",
         ]
         try:
             for query in queries:
@@ -277,7 +320,7 @@ class DatabaseEquipeTech:
         self.cursor.execute(
             """
             SELECT tech, tech_formatada, cliente_nome, status
-            FROM clientes.clientes_cadastrados
+            FROM core.clientes_cadastrados
             ORDER BY tech;
             """
         )
@@ -296,7 +339,7 @@ class DatabaseEquipeTech:
             """
             SELECT 1
             FROM information_schema.tables
-            WHERE table_schema = 'clientes' AND table_name = 'de_para_tech'
+            WHERE table_schema = 'core' AND table_name = 'de_para_tech'
             LIMIT 1;
             """
         )
@@ -305,7 +348,7 @@ class DatabaseEquipeTech:
         self.cursor.execute(
             """
             SELECT tech, equipes_discador
-            FROM clientes.de_para_tech
+            FROM core.de_para_tech
             WHERE equipes_discador IS NOT NULL;
             """
         )
@@ -319,68 +362,39 @@ class DatabaseEquipeTech:
 
     def carregar_equipes_discadores(self) -> list[EquipeDiscadorOrigem]:
         equipes: list[EquipeDiscadorOrigem] = []
-        for discador, tabela, coluna_tech in _TABELAS_DISCADORES:
-            schema_nome, tabela_nome = tabela.split(".", 1)
-            self.cursor.execute(
-                """
-                SELECT 1
-                FROM information_schema.tables
-                WHERE table_schema = %s AND table_name = %s
-                LIMIT 1;
-                """,
-                (schema_nome, tabela_nome),
-            )
-            if self.cursor.fetchone() is None:
-                continue
+        self.cursor.execute(
+            """
+            SELECT 1
+            FROM information_schema.tables
+            WHERE table_schema = 'core' AND table_name = 'chamadas_cliente'
+            LIMIT 1;
+            """
+        )
+        if self.cursor.fetchone() is None:
+            return equipes
 
-            self.cursor.execute(
-                """
-                SELECT 1
-                FROM information_schema.columns
-                WHERE table_schema = %s AND table_name = %s AND column_name = %s
-                LIMIT 1;
-                """,
-                (schema_nome, tabela_nome, coluna_tech),
+        self.cursor.execute(
+            """
+            SELECT
+                lower(btrim(discador)) AS disc,
+                btrim(equipe) AS eq,
+                array_agg(DISTINCT tech) FILTER (WHERE tech > 0) AS hist
+            FROM core.chamadas_cliente
+            WHERE equipe IS NOT NULL
+              AND btrim(equipe) <> ''
+              AND lower(btrim(discador)) IN ('vonix', 'callix', 'ipbox')
+            GROUP BY lower(btrim(discador)), btrim(equipe)
+            ORDER BY lower(btrim(discador)), btrim(equipe);
+            """
+        )
+        for disc, eq, hist in self.cursor.fetchall():
+            equipes.append(
+                EquipeDiscadorOrigem(
+                    discador=disc,
+                    equipe=eq,
+                    techs_historicos=tuple(int(t) for t in (hist or []) if t),
+                )
             )
-            tem_coluna_tech = self.cursor.fetchone() is not None
-
-            if tem_coluna_tech:
-                self.cursor.execute(
-                    f"""
-                    SELECT
-                        btrim(equipe) AS eq,
-                        array_agg(DISTINCT {coluna_tech}) FILTER (WHERE {coluna_tech} > 0) AS hist
-                    FROM {tabela}
-                    WHERE equipe IS NOT NULL AND btrim(equipe) <> ''
-                    GROUP BY btrim(equipe)
-                    ORDER BY btrim(equipe);
-                    """
-                )
-                for eq, hist in self.cursor.fetchall():
-                    equipes.append(
-                        EquipeDiscadorOrigem(
-                            discador=discador,
-                            equipe=eq,
-                            techs_historicos=tuple(int(t) for t in (hist or []) if t),
-                        )
-                    )
-            else:
-                self.cursor.execute(
-                    f"""
-                    SELECT DISTINCT btrim(equipe) AS eq
-                    FROM {tabela}
-                    WHERE equipe IS NOT NULL AND btrim(equipe) <> ''
-                    ORDER BY btrim(equipe);
-                    """
-                )
-                for (eq,) in self.cursor.fetchall():
-                    equipes.append(
-                        EquipeDiscadorOrigem(
-                            discador=discador,
-                            equipe=eq,
-                            techs_historicos=(),
-                        )
-                    )
         return equipes
 
     def salvar_vinculos(self, vinculos: Iterable[VinculoEquipeTech | dict[str, Any]]) -> int:
@@ -396,7 +410,7 @@ class DatabaseEquipeTech:
             self.load_log.registrar_envio_db(
                 "salvar_vinculos_equipe_tech",
                 total_agentes=len(payloads),
-                cliente="clientes.equipe_tech",
+                cliente="core.equipe_tech",
             )
             return len(payloads)
         except Exception as erro:
@@ -429,6 +443,7 @@ class DatabaseEquipeTech:
         queries = [
             "CREATE SCHEMA IF NOT EXISTS resumo;",
             QUERY_VIEW_RESUMO_CLIENTES,
+            QUERY_VIEW_RESUMO_AGENTES,
             QUERY_VIEW_OP_VENDITORE,
             QUERY_VIEW_RESUMO_OPERADORA,
         ]

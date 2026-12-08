@@ -102,7 +102,8 @@ class LimpezaVonix:
             else (agents_calls_conteudo if isinstance(agents_calls_conteudo, str) else "")
         )
         primeira_linha = texto.lstrip("\ufeff").splitlines()[0].strip().lower() if texto.strip() else ""
-        if ";agente;" in primeira_linha and "<table" not in primeira_linha:
+        colunas_csv = {col.strip().strip('"').strip("'") for col in primeira_linha.split(";")}
+        if "agente" in colunas_csv and ";" in primeira_linha and "<table" not in primeira_linha:
             return extrair_chamadas_operadores_csv(texto)
         soup = self._garantir_soup(agents_calls_conteudo)
         return extrair_chamadas_operadores_html(soup, data_ref=data_ref)
@@ -175,7 +176,15 @@ class LimpezaVonix:
         agressividade = self.extrair_agressividade(soup_queue)
         rota = self.extrair_rota(soup_queue)
         ca = self.extrair_chamadas_automaticas(calls_conteudo, data_ref=ref_data)
-        operadores_ativos = self.extrair_operadores_ativos(agents_conteudo, nome_fila=nome_fila)
+        operadores_ativos = (
+            [
+                op
+                for op in self.extrair_operadores_ativos(agents_conteudo, nome_fila=nome_fila)
+                if (op.get("nome_operador") or "").strip()
+            ]
+            if nome_fila
+            else []
+        )
 
         kwargs_cliente: dict[str, Any] = {
             "discador": "Vonix",

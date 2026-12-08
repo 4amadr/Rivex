@@ -12,6 +12,7 @@ SENSITIVE_KEYS = frozenset({
     "api-key",
     "apikey",
     "api_key",
+    "key",
     "token",
     "access_token",
     "refresh_token",
@@ -31,13 +32,13 @@ SENSITIVE_KEYS = frozenset({
 })
 
 _AUTH_HEADER_RE = re.compile(
-    r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9\-._~+/]+=*"
+    r"(?i)(?:(?P<auth_prefix>\bauthorization\s*:\s*token)|\b(?P<scheme>bearer|basic))\s+[A-Za-z0-9\-._~+/]+=*"
 )
 _URI_CREDENTIAL_RE = re.compile(
     r"(?i)([a-z][a-z0-9+.\-]*://[^:\s/@]+:)([^@\s/]+)(@)"
 )
 _KEY_VALUE_SECRET_RE = re.compile(
-    r"(?i)\b(password|passwd|senha|token|api[_-]?key|secret|authorization|usersessiontoken)\b(\s*[:=]\s*)([^\s,;'\"}]+)"
+    r"""(?i)(?P<kquote>["']?)\b(?P<key>password|passwd|senha|token|api[_-]?key|secret|authorization|usersessiontoken)\b(?P=kquote)(?P<sep>\s*[:=]\s*)(?P<vquote>["']?)(?!(?:bearer|basic|token)\s+\*\*\*OCULTO\*\*\*)(?P<val>[^\s,;'"}\]]+)(?P=vquote)"""
 )
 
 
@@ -85,8 +86,14 @@ def redact_text(text: str) -> str:
         return text
 
     result = _URI_CREDENTIAL_RE.sub(rf"\1{REDACTED}\3", text)
-    result = _AUTH_HEADER_RE.sub(lambda m: f"{m.group(1)} {REDACTED}", result)
-    result = _KEY_VALUE_SECRET_RE.sub(rf"\1\2{REDACTED}", result)
+    result = _AUTH_HEADER_RE.sub(
+        lambda m: f"{m.group('auth_prefix') or m.group('scheme')} {REDACTED}",
+        result,
+    )
+    result = _KEY_VALUE_SECRET_RE.sub(
+        lambda m: f"{m.group('kquote')}{m.group('key')}{m.group('kquote')}{m.group('sep')}{m.group('vquote')}{REDACTED}{m.group('vquote')}",
+        result,
+    )
     return result
 
 
@@ -129,4 +136,10 @@ class SensitiveDataFilter(logging.Filter):
                 record.args = tuple(redact_value(arg) for arg in record.args)
             else:
                 record.args = redact_value(record.args)
+        if record.exc_info:
+            exc_text = logging.Formatter().formatException(record.exc_info)
+            record.exc_text = redact_text(exc_text)
+            record.exc_info = None
+        elif record.exc_text:
+            record.exc_text = redact_text(record.exc_text)
         return True

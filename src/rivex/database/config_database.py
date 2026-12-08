@@ -29,7 +29,7 @@ class ConexaoDatabaseRivex:
                 "port": db_settings.port,
                 "sslmode": db_settings.sslmode,
             }
-        load_dotenv()
+        load_dotenv(interpolate=False)
         return {
             "host": os.getenv("HOST_DB"),
             "database": os.getenv("DATABASE_CONTECH"),
@@ -102,7 +102,7 @@ class DatabaseBase:
         query_tabela_chamadas: str,
         query_tabela_agentes: str,
         migracoes: Optional[list[str]] = None,
-        schema: Optional[str] = "dados_discador",
+        schema: Optional[str] = "core",
     ) -> None:
         try:
             if schema:

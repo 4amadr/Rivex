@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import random
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, Optional, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -52,9 +52,15 @@ class ClienteRegistro(BaseModel):
     @field_validator("lucro_empresa", mode="before")
     @classmethod
     def _normalizar_lucro(cls, valor: Any) -> Decimal:
-        if valor is None or valor == "":
+        if valor is None or (isinstance(valor, str) and not valor.strip()):
             return Decimal("0.00")
-        return Decimal(str(valor)).quantize(Decimal("0.01"))
+        try:
+            dec = Decimal(str(valor).strip())
+            if not dec.is_finite():
+                raise ValueError(f"Valor inválido para 'lucro_empresa': {valor!r}")
+            return dec.quantize(Decimal("0.01"))
+        except InvalidOperation as erro:
+            raise ValueError(f"Valor inválido para 'lucro_empresa': {valor!r}") from erro
 
     @model_validator(mode="after")
     def _garantir_tech_ou_id(self) -> "ClienteRegistro":

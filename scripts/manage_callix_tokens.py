@@ -16,7 +16,7 @@ from src.rivex.environments.discadores.Callix.token_manager import GerenciadorTo
 
 
 def _ler_token(args: argparse.Namespace) -> str:
-    if args.token:
+    if args.token is not None:
         return args.token.strip()
     if args.stdin:
         return sys.stdin.read().strip()

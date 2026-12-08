@@ -22,7 +22,7 @@ class DatabaseClientesCadastrados:
         self.load_log = LoadLogger("administrativo")
 
         self.query_upsert = """
-            INSERT INTO clientes.clientes_cadastrados (
+            INSERT INTO core.clientes_cadastrados (
                 tech,
                 tech_formatada,
                 cliente_nome,
@@ -47,7 +47,7 @@ class DatabaseClientesCadastrados:
             ON CONFLICT (tech) DO UPDATE SET
                 tech_formatada = EXCLUDED.tech_formatada,
                 cliente_nome = EXCLUDED.cliente_nome,
-                licencas = COALESCE(EXCLUDED.licencas, clientes.clientes_cadastrados.licencas),
+                licencas = COALESCE(EXCLUDED.licencas, core.clientes_cadastrados.licencas),
                 status = EXCLUDED.status,
                 lista_trello = EXCLUDED.lista_trello,
                 card_id = EXCLUDED.card_id,
@@ -58,9 +58,9 @@ class DatabaseClientesCadastrados:
 
     def _criar_tabelas(self) -> None:
         queries = [
-            "CREATE SCHEMA IF NOT EXISTS clientes;",
+            "CREATE SCHEMA IF NOT EXISTS core;",
             """
-            CREATE TABLE IF NOT EXISTS clientes.clientes_cadastrados (
+            CREATE TABLE IF NOT EXISTS core.clientes_cadastrados (
                 tech INTEGER PRIMARY KEY,
                 tech_formatada TEXT NOT NULL,
                 cliente_nome TEXT NOT NULL,
@@ -72,7 +72,7 @@ class DatabaseClientesCadastrados:
                 atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
             """,
-            "CREATE INDEX IF NOT EXISTS idx_clientes_cadastrados_status ON clientes.clientes_cadastrados (status);",
+            "CREATE INDEX IF NOT EXISTS idx_core_clientes_cadastrados_status ON core.clientes_cadastrados (status);",
         ]
         try:
             for query in queries:
@@ -97,7 +97,7 @@ class DatabaseClientesCadastrados:
             self.load_log.registrar_envio_db(
                 "salvar_registros",
                 total_agentes=len(payloads),
-                cliente="clientes.clientes_cadastrados",
+                cliente="core.clientes_cadastrados",
             )
             return len(payloads)
         except Exception as erro:

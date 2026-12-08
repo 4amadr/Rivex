@@ -60,7 +60,6 @@ class TestVonixColetaOperadores:
             pausa_entre_filas=1.5,
         )
         gd.config_vonix._autenticado = True
-        gd.config_vonix._authenticity_token = "tok123"
 
         resp_html = MagicMock()
         resp_html.status_code = 200
@@ -220,7 +219,8 @@ class TestVonixColetaOperadores:
         conn.cursor.execute.assert_called_once()
         conn.cursor.executemany.assert_called_once()
         query_exec, batch = conn.cursor.executemany.call_args.args
-        assert "dados_discador.chamadas_agente_vonix" in query_exec
+        assert "core.chamadas_agente" in query_exec
+        assert "'vonix'" in query_exec
         assert batch == [
             {
                 "tech": 140401,

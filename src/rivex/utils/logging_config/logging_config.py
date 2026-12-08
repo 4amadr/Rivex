@@ -160,20 +160,21 @@ class LoggingConfig:
     def log_erro(self, operacao: str, erro: Any = None, contexto: Any = None) -> None:
         erro_seguro = redact_text(str(erro)) if erro is not None else None
         ctx_seguro = redact_value(contexto) if contexto is not None else None
+        exc_param = erro if isinstance(erro, BaseException) else False
         if erro_seguro and ctx_seguro is not None:
             self.log.error(
                 "%s | erro=%s | contexto=%s",
                 operacao,
                 erro_seguro,
                 ctx_seguro,
-                exc_info=isinstance(erro, BaseException),
+                exc_info=exc_param,
             )
         elif erro_seguro:
             self.log.error(
                 "%s | erro=%s",
                 operacao,
                 erro_seguro,
-                exc_info=isinstance(erro, BaseException),
+                exc_info=exc_param,
             )
         else:
             self.log.error("%s", operacao)
@@ -209,35 +210,6 @@ class ExtractLogger:
             url_segura,
             headers_seguros,
             payload_seguro,
-        )
-
-    def registrar_falha(
-        self,
-        url: str,
-        status_code: Optional[int],
-        headers: Optional[Dict[str, Any]] = None,
-        payload: Any = None,
-        erro: Optional[BaseException] = None,
-        metodo: str = "REQUEST",
-        duration_ms: Optional[float] = None,
-    ) -> None:
-        url_segura = redact_url(url)
-        headers_seguros = redact_value(headers or {})
-        payload_seguro = redact_value(payload)
-        duracao = f"{duration_ms:.1f}ms" if duration_ms is not None else "n/a"
-        erro_msg = redact_text(str(erro)) if erro else "HTTP status de erro"
-
-        self.log_conf.log.error(
-            "HTTP_FAIL | servico=%s | metodo=%s | status=%s | duracao=%s | url=%s | headers=%s | payload=%s | erro=%s",
-            self.servico,
-            metodo,
-            status_code,
-            duracao,
-            url_segura,
-            headers_seguros,
-            payload_seguro,
-            erro_msg,
-            exc_info=isinstance(erro, BaseException),
         )
 
 
@@ -277,13 +249,6 @@ class TransformLogger:
             "TRANSFORM_AGENTES | servico=%s | total_registros=%s",
             self.servico,
             total,
-        )
-
-    def registrar_erro_transformacao(self, etapa: str, erro: BaseException, cliente: Optional[str] = None) -> None:
-        self.log_conf.log_erro(
-            f"TRANSFORM_FAIL | servico={self.servico} | etapa={etapa}",
-            erro=erro,
-            contexto={"cliente": cliente} if cliente else None,
         )
 
 
@@ -373,32 +338,3 @@ class SystemLogger:
 
     def erro(self, mensagem: str, erro: Optional[BaseException] = None, **campos: Any) -> None:
         self.log_conf.log_erro(f"SYSTEM_ERROR | servico={self.servico} | {mensagem}", erro=erro, contexto=campos or None)
-
-
-class LoggingDatabaseConfig:
-    """Facade compatível para logs de configuração e operações de banco de dados."""
-
-    def __init__(self, servico: str = "database"):
-        self.system_log = SystemLogger("database")
-        self.load_log = LoadLogger(servico)
-
-    def conexao_aberta(self, host: Optional[str] = None, database: Optional[str] = None) -> None:
-        self.system_log.info("Conexão com banco de dados estabelecida", host=host, database=database)
-
-    def conexao_fechada(self) -> None:
-        self.system_log.info("Conexão com banco de dados encerrada")
-
-    def erro_configuracao(self, erro: BaseException) -> None:
-        self.system_log.erro("Erro de configuração ou criação de objeto no banco de dados", erro=erro)
-
-    def registro_erro_envio(self, erro: BaseException) -> None:
-        self.load_log.registrar_erro_db("enviar_dados_telefonia", erro)
-
-    def erro_db_comentado(self, comentario: str, erro: BaseException) -> None:
-        self.load_log.registrar_erro_db(comentario, erro)
-
-    def conferencia_dados(self, total_registros: Any = None) -> None:
-        self.load_log.registrar_envio_db("conferencia_dados", total_agentes=total_registros if isinstance(total_registros, int) else 0)
-
-    def erro_consulta(self, operacao: str, erro: BaseException) -> None:
-        self.system_log.erro("Erro durante consulta no banco de dados", erro=erro, operacao=operacao)

@@ -65,8 +65,8 @@ class LimpezaIpbox:
         ativas: list[dict[str, str]] = []
         for fila in filas:
             nome = (fila.get("nome_fila") or "").strip()
-            nome_lower = nome.lower()
-            if not nome or "teste" in nome_lower or nome_lower == "disponivel":
+            nome_norm = normalizar_nome_comparacao(nome)
+            if not nome or "teste" in nome_norm or nome_norm == "disponivel":
                 continue
             ativas.append({"id_fila": fila["id_fila"], "nome_fila": nome})
         self.construir_mapa_filas_normalizadas(ativas)
@@ -122,15 +122,23 @@ class LimpezaIpbox:
         )
 
     def extrair_chamadas_json(self, chamadas_json: dict[str, Any] | None) -> dict[str, int]:
-        resultado = (chamadas_json or {}).get("data", {}).get("resultado", {})
-        ocupado = parse_int_seguro(resultado.get("OCUPADO", {}).get("qtd"), default=0)
-        sem_resposta = parse_int_seguro(resultado.get("SEM_RESPOSTA", {}).get("qtd"), default=0)
-        desconhecido = parse_int_seguro(resultado.get("DESCONHECIDO", {}).get("qtd"), default=0)
+        dados = (chamadas_json or {}).get("data") if isinstance(chamadas_json, dict) else None
+        resultado = dados.get("resultado") if isinstance(dados, dict) else None
+        if not isinstance(resultado, dict):
+            resultado = {}
+
+        def _qtd(chave: str) -> int:
+            bloco = resultado.get(chave)
+            return parse_int_seguro(bloco.get("qtd"), default=0) if isinstance(bloco, dict) else 0
+
+        ocupado = _qtd("OCUPADO")
+        sem_resposta = _qtd("SEM_RESPOSTA")
+        desconhecido = _qtd("DESCONHECIDO")
         return {
-            "totais": parse_int_seguro(resultado.get("total", {}).get("qtd"), default=0),
-            "aceitas": parse_int_seguro(resultado.get("ATENDIDO", {}).get("qtd"), default=0),
+            "totais": _qtd("total"),
+            "aceitas": _qtd("ATENDIDO"),
             "recusadas": ocupado + sem_resposta + desconhecido,
-            "abandonadas": parse_int_seguro(resultado.get("CONGESTIONADO", {}).get("qtd"), default=0),
+            "abandonadas": _qtd("CONGESTIONADO"),
         }
 
     def extrair_agentes_json(
@@ -152,7 +160,13 @@ class LimpezaIpbox:
         registros: list[OperadorRegistro] = []
         cache_times_norm: dict[str, str] = {}
 
-        for agente in (agentes_json or {}).get("data", []):
+        lista_agentes = (agentes_json or {}).get("data") if isinstance(agentes_json, dict) else None
+        if not isinstance(lista_agentes, list):
+            return []
+
+        for agente in lista_agentes:
+            if not isinstance(agente, dict):
+                continue
             nome_agente = (agente.get("agente") or "").strip()
             if not nome_agente or nome_agente == "TOTAIS":
                 continue
@@ -242,4 +256,16 @@ class LimpezaIpbox:
             data_ref=data_ref,
             filas_ativas_normalizadas=dados_brutos.get("filas_ativas_normalizadas"),
         )
+        if not agentes:
+            agentes = [
+                OperadorRegistro(
+                    id=cliente_reg.id,
+                    discador="IPBox",
+                    cliente=cliente_reg.cliente,
+                    data=data_ref,
+                    nome_operador="sem agentes",
+                    chamada_aceita=0,
+                    operador_id=None,
+                )
+            ]
         return cliente_reg, agentes

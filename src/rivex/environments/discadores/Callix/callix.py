@@ -29,12 +29,16 @@ class GerarUrlCallix:
         if not bruto:
             raise ValueError("Identificador ou URL do cliente Callix não pode ser vazio.")
 
-        if bruto.startswith(("http://", "https://")):
+        if bruto.lower().startswith(("http://", "https://")):
             parsed = urlparse(bruto)
             host = (parsed.netloc or parsed.path).strip().rstrip("/")
-            return f"{parsed.scheme}://{host}"
+            if not host:
+                raise ValueError(f"URL do cliente Callix inválida: '{cliente_ou_url}'.")
+            return f"{parsed.scheme.lower()}://{host}"
 
         subdominio = bruto.lower().removesuffix(".callix.com.br").strip(".")
+        if not subdominio:
+            raise ValueError(f"Subdomínio do cliente Callix inválido: '{cliente_ou_url}'.")
         return f"https://{subdominio}.callix.com.br"
 
     def url_sub_accounts(self, url_central: str) -> str:

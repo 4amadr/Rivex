@@ -43,7 +43,7 @@ def validar_credenciais_trello(credenciais: CredenciaisTrello) -> None:
 
 
 def _extrair_json_lista(resp: requests.Response, contexto: str) -> list[dict[str, Any]]:
-    validar_resposta_http(resp, tipo_esperado="json", contexto=contexto)
+    validar_resposta_http(resp, tipo_esperado="json", contexto=contexto, permitir_colecao_vazia=True)
     try:
         dados = resp.json()
     except Exception as erro:

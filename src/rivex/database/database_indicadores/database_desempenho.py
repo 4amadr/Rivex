@@ -11,7 +11,7 @@ from src.rivex.config.settings import DatabaseSettings
 from src.rivex.database.config_database import ConexaoDatabaseRivex, conexao_rivex
 from src.rivex.utils.logging_config import LoadLogger
 
-SCHEMA_INDICADORES = "indicadores"
+SCHEMA_INDICADORES = "raw"
 TABELA_DESEMPENHO = "desempenho_pipeline"
 COLUNAS_RESERVADAS = frozenset({"data", "total"})
 

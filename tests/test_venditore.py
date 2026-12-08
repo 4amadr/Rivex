@@ -18,7 +18,7 @@ from src.rivex.domain.exceptions import (
     ErroConfiguracao,
     ErroValidacaoResposta,
 )
-from src.rivex.environments.operadoras.venditore.venditore import (
+from src.rivex.environments.operadoras.sip6.sip6_scrap import (
     FiltroRelatorioVenditore,
     ResultadoColetaVenditore,
     autenticar_venditore,
@@ -27,6 +27,7 @@ from src.rivex.environments.operadoras.venditore.venditore import (
     montar_filtros_relatorio,
     montar_url_venditore,
 )
+from src.rivex.pipeline.pipeline_operadora.pipeline_pentagono import PipelinePentagono
 from src.rivex.pipeline.pipeline_operadora.pipeline_venditore import PipelineVenditore
 from src.rivex.utils.infra_utils.parsers import (
     extrair_inteiro_digitos,
@@ -318,3 +319,42 @@ def test_raw_e_silver_db_e_pipeline(monkeypatch):
     assert resumo.total == 2
     assert resumo.persistidos == 2
     assert resumo.falhas == []
+
+
+def test_pipeline_pentagono_usa_sip6_e_diferencia_operadora(monkeypatch):
+    fake_conn = MagicMock()
+    fake_cursor = MagicMock()
+    fake_conn.cursor = fake_cursor
+    fake_conn.conexao = fake_conn
+
+    fake_ctx = MagicMock()
+    fake_ctx.__enter__.return_value = fake_conn
+    fake_ctx.__exit__.return_value = None
+
+    raw_chamadas: list[dict] = []
+    monkeypatch.setattr(
+        "src.rivex.pipeline.pipeline_operadora.pipeline_pentagono.conexao_rivex",
+        lambda db_settings=None: fake_ctx,
+    )
+    monkeypatch.setattr(
+        "src.rivex.pipeline.pipeline_operadora.pipeline_pentagono.coletar_dados_sip6",
+        lambda **kwargs: ResultadoColetaVenditore(
+            data_referencia=date(2026, 12, 1),
+            paginas_html=[{"operadora": "pentagono", "pagina": 1, "html": HTML_TABELA_PAGINA_1, "sem_registros": False}],
+            entities_raw=[],
+            sem_registros=False,
+            operadora="pentagono",
+        ),
+    )
+    monkeypatch.setattr(
+        "src.rivex.pipeline.pipeline_operadora.pipeline_pentagono.enviar_sip6_raw",
+        lambda **kwargs: raw_chamadas.append(kwargs) or ["pentagono:2026-12-01:p1:t0"],
+    )
+
+    resumo = PipelinePentagono().executar(data=date(2026, 12, 1), persistir_raw=True)
+    assert resumo.pipeline == "pentagono"
+    assert resumo.data == date(2026, 12, 1)
+    assert resumo.total == 2
+    assert resumo.persistidos == 2
+    assert raw_chamadas[0]["operadora"] == "pentagono"
+    assert raw_venditore.gerar_entity(date(2026, 12, 1), pagina=1, operadora="pentagono") == "pentagono:2026-12-01:p1:t0"

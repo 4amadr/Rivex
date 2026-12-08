@@ -64,7 +64,7 @@ class TestDatabaseBaseLoad:
         db.criar_tabelas("CREATE TABLE t1 ();", "CREATE TABLE t2 ();", migracoes=["ALTER TABLE t1;"])
 
         executados = [str(c.args[0]) for c in conn.cursor.execute.call_args_list]
-        assert any("CREATE SCHEMA IF NOT EXISTS" in q and "dados_discador" in q for q in executados)
+        assert any("CREATE SCHEMA IF NOT EXISTS" in q and "core" in q for q in executados)
         assert "CREATE TABLE t1 ();" in executados
         assert "CREATE TABLE t2 ();" in executados
         assert "ALTER TABLE t1;" in executados
@@ -149,7 +149,7 @@ class TestDatabaseDiscadoresLoad:
         db.db_callix(_sample_cliente("Callix"), [_sample_operador("Callix", "Maria")])
 
         sqls = [str(c.args[0]) for c in conn.cursor.execute.call_args_list]
-        assert any("DELETE FROM dados_discador.chamadas_agente_callix" in s for s in sqls)
+        assert any("DELETE FROM core.chamadas_agente" in s for s in sqls)
         conn.cursor.executemany.assert_called_once()
         conn.conexao.commit.assert_called_once()
 
@@ -162,7 +162,7 @@ class TestDatabaseDiscadoresLoad:
         db.db_callix(_sample_cliente("Callix"), [_sample_operador("Callix", "sem agente")])
 
         sqls = [str(c.args[0]) for c in conn.cursor.execute.call_args_list]
-        assert not any("DELETE FROM dados_discador.chamadas_agente_callix" in s for s in sqls)
+        assert not any("DELETE FROM core.chamadas_agente" in s for s in sqls)
         conn.cursor.executemany.assert_called_once()
         conn.conexao.commit.assert_called_once()
 
@@ -250,7 +250,7 @@ class TestRawDataEClientesLoad:
 
         conn_sem_id = _fake_db_conn()
         conn_sem_id.cursor.fetchone.return_value = None
-        with pytest.raises(RuntimeError, match="Coluna 'id' ausente em clientes.clientes_vonix"):
+        with pytest.raises(RuntimeError, match="Coluna 'id' ausente em core.clientes_vonix"):
             DatabaseClientesVonix(conexao_compartilhada=conn_sem_id)
         conn_sem_id.conexao.rollback.assert_called_once()
         conn_sem_id.conexao.commit.assert_not_called()
@@ -286,32 +286,10 @@ class TestPipelineVonixLoadIsolation:
         mock_db_vonix = MagicMock()
         mock_db_vonix.db_vonix.side_effect = [RuntimeError("erro load fila 1"), None]
 
-        silver_fake = {
-            "fila_1": (
-                _sample_cliente("Vonix", "fila_1"),
-                [],
-            ),
-            "fila_2": (
-                _sample_cliente("Vonix", "fila_2"),
-                [
-                    OperadorRegistro(
-                        id=100002,
-                        discador="Vonix",
-                        cliente="Fila 2",
-                        data=date(2026, 11, 27),
-                        nome_operador="Op",
-                        chamada_aceita=0,
-                        operador_id="99",
-                    )
-                ],
-            ),
-        }
-
         with (
             patch.object(pipeline, "get_filas_raw", return_value="<html></html>"),
             patch.object(pipeline.limpeza, "filtrar_filas_disponiveis", return_value=["fila_1", "fila_2"]),
             patch.object(pipeline, "coletar", return_value={"queue_edit": "", "calls": "", "agents": ""}),
-            patch.object(pipeline, "gerar_silver", return_value=silver_fake),
             patch(
                 "src.rivex.pipeline.pipeline_discador.pipeline_vonix.conexao_rivex",
                 _fake_conexao_rivex,

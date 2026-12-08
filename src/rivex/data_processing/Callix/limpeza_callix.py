@@ -90,7 +90,8 @@ class LimpezaCallix:
         totais_por_user_id: dict[str, int] = {}
         for item in dados:
             user_data = ((item.get("relationships") or {}).get("user") or {}).get("data") or {}
-            user_id = str(user_data.get("id") or "").strip()
+            raw_uid = user_data.get("id")
+            user_id = str(raw_uid).strip() if raw_uid is not None else ""
             attrs = item.get("attributes") or {}
             # Usa campaign_calls para manter paridade exata com campaign_call_summaries
             valor_bruto = attrs.get("campaign_calls")
@@ -120,7 +121,8 @@ class LimpezaCallix:
         metricas = self.limpar_chamadas(dados_brutos.get("resumo") or {})
         operadores_limpos = self.limpar_operadores(dados_brutos.get("operadores") or {})
 
-        equipe_limpa = equipe.removesuffix("contech").strip() or equipe.strip()
+        equipe_strip = equipe.strip()
+        equipe_limpa = equipe_strip.removesuffix("contech").strip() or equipe_strip
 
         cliente_reg = ClienteRegistro(
             id=cliente_id,

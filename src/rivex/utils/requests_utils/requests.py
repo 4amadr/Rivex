@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import random
 import time
 from typing import Any
@@ -31,8 +32,8 @@ def calcular_backoff_com_jitter(
     if retry_after is not None:
         try:
             valor_header = float(str(retry_after).strip())
-            if valor_header >= 0:
-                exponencial = max(exponencial, valor_header)
+            if math.isfinite(valor_header) and valor_header >= 0:
+                exponencial = min(backoff_max, max(exponencial, valor_header))
         except ValueError:
             pass
     jitter = random.uniform(0.0, jitter_max) if jitter_max > 0 else 0.0
@@ -64,6 +65,7 @@ def validar_resposta_http(
     resp: requests.Response,
     tipo_esperado: str | tuple[str, ...],
     contexto: str = "",
+    permitir_colecao_vazia: bool = False,
 ) -> requests.Response:
     """Camada anti-corrupção obrigatória para respostas HTTP externas.
 
@@ -113,7 +115,7 @@ def validar_resposta_http(
             payload = resp.json()
         except Exception as erro:
             raise ErroValidacaoResposta(f"Payload JSON inválido{ref}: {erro}") from erro
-        if payload is None or payload == {} or payload == [] or payload == "":
+        if payload is None or payload == "" or (not permitir_colecao_vazia and payload in ({}, [])):
             raise ErroValidacaoResposta(f"Payload JSON vazio recebido{ref}.")
 
     return resp

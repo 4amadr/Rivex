@@ -3,16 +3,19 @@ from __future__ import annotations
 import os
 import time
 from datetime import date
+from typing import Any
 
 import requests
 from bs4 import BeautifulSoup
 
+from src.rivex.domain.exceptions import ErroAutenticacao
 from src.rivex.environments.discadores.vonix.payloads_vonix import (
     headers,
     payload_de_login,
 )
 from src.rivex.utils.beautiful_soup_utils.login_parser import get_token_login_vonix
 from src.rivex.utils.infra_utils.date_config import DateConfig
+from src.rivex.utils.logging_config import ExtractLogger
 from src.rivex.utils.requests_utils.requests import (
     HttpRequisitions,
     validar_resposta_http,
@@ -24,6 +27,60 @@ STATUS_CHAMADAS_VONIX: tuple[tuple[str, str], ...] = (
     ("recusadas", "discard"),
     ("abandonadas", "abandon"),
 )
+
+
+def _extrair_erro_login_vonix(html: str, em_post_login: bool = False) -> tuple[str, str]:
+    soup = BeautifulSoup(html or "", "html.parser")
+    mensagens: list[str] = []
+    for seletor in (".alert", ".alert-danger", ".error", ".flash", "#error", "p.error", "div.notice", "span.error"):
+        for el in soup.select(seletor):
+            txt = " ".join(el.get_text(" ", strip=True).split())
+            if txt and txt not in mensagens:
+                mensagens.append(txt)
+
+    mensagem = " | ".join(mensagens) if mensagens else "resposta retornou tela de login"
+    msg_lower = mensagem.lower()
+
+    if any(k in msg_lower for k in ("authenticity", "csrf", "token", "sessão expirad", "sessao expirad", "expirad")):
+        motivo = "expiracao_token"
+    elif any(k in msg_lower for k in ("inválid", "invalid", "incorret", "usuário", "usuario", "senha", "credencia")):
+        motivo = "credenciais_invalidas"
+    elif em_post_login:
+        motivo = "credenciais_invalidas"
+    else:
+        motivo = "expiracao_token"
+    return motivo, mensagem
+
+
+def _garantir_sessao_autenticada(
+    resp: requests.Response,
+    contexto: str = "",
+    extract_log: ExtractLogger | None = None,
+    em_post_login: bool = False,
+) -> requests.Response:
+    url_final = str(getattr(resp, "url", "") or "").lower()
+    corpo = str(getattr(resp, "text", "") or "")
+    corpo_lower = corpo.lower()
+    eh_pagina_login = "/login/signin" in url_final or (
+        'action="/login/signin"' in corpo_lower and 'name="password"' in corpo_lower
+    )
+    if eh_pagina_login:
+        motivo, mensagem = _extrair_erro_login_vonix(corpo, em_post_login=em_post_login)
+        ref = f" ({contexto})" if contexto else ""
+        erro_msg = f"Falha de autenticação no Vonix [{motivo}]{ref}: {mensagem}"
+        log = extract_log or ExtractLogger("vonix")
+        log.log_conf.log_erro(
+            "VONIX_LOGIN_ERROR",
+            erro=erro_msg,
+            contexto={
+                "motivo": motivo,
+                "erro_mostrado": mensagem,
+                "status_code": getattr(resp, "status_code", None),
+                "contexto": contexto,
+            },
+        )
+        raise ErroAutenticacao(erro_msg)
+    return resp
 
 
 def _carregar_tempo_vonix() -> float:
@@ -42,9 +99,6 @@ class GerarUrlVonix:
     def _url_login(self) -> str:
         return f"{self.url_base}/login/signin"
 
-    def _url_set_show_queue(self) -> str:
-        return f"{self.url_base}/login/set_show_queue"
-
     def _url_get_filas(self) -> str:
         return f"{self.url_base}/admin/queues"
 
@@ -59,9 +113,6 @@ class GerarUrlVonix:
     def _url_get_chamadas(self) -> str:
         return f"{self.url_base}/calls"
 
-    def _url_get_chamadas_agentes(self) -> str:
-        return f"{self.url_base}/overview/agents"
-
 
 class ConfigVonix:
     def __init__(self, url_base: str, session: requests.Session | None = None):
@@ -70,32 +121,90 @@ class ConfigVonix:
         self.session.headers.update(headers())
         self.url = GerarUrlVonix(self.url_base)
         self.http_requisitions = HttpRequisitions(self.session, servico="vonix", timeout=60)
+        self.extract_log = ExtractLogger("vonix")
         self._autenticado = False
-        self._authenticity_token: str | None = None
-
-    def _extrair_csrf_token(self, resp: requests.Response) -> str | None:
-        soup = BeautifulSoup(resp.text or "", "html.parser")
-        inp = soup.find("input", attrs={"name": "authenticity_token"})
-        if inp and inp.get("value"):
-            return str(inp["value"])
-        return None
+        self.raw_login_fases: list[dict[str, Any]] = []
 
     def autenticar(self) -> None:
+        self._autenticado = False
+        self.raw_login_fases = []
+        url_login = self.url._url_login()
         resp_login = self.http_requisitions.req_get(
-            url=self.url._url_login(),
+            url=url_login,
             headers=headers(),
             payload={},
         )
-        validar_resposta_http(resp_login, tipo_esperado="html", contexto=f"url={self.url._url_login()}")
-        token = get_token_login_vonix(resp_login)
+        validar_resposta_http(resp_login, tipo_esperado="html", contexto=f"url={url_login}")
+        try:
+            token = get_token_login_vonix(resp_login)
+        except Exception as erro:
+            self.raw_login_fases.append(
+                {
+                    "fase": "get_login",
+                    "status_code": getattr(resp_login, "status_code", None),
+                    "token_encontrado": False,
+                    "motivo": "expiracao_token",
+                    "raw": getattr(resp_login, "text", ""),
+                }
+            )
+            self.extract_log.log_conf.log_erro(
+                "VONIX_LOGIN_ERROR",
+                erro=erro,
+                contexto={
+                    "motivo": "expiracao_token",
+                    "erro_mostrado": str(erro),
+                    "status_code": getattr(resp_login, "status_code", None),
+                    "fase": "get_login",
+                },
+            )
+            raise ErroAutenticacao(f"Falha de autenticação no Vonix [expiracao_token]: {erro}") from erro
+
+        self.raw_login_fases.append(
+            {
+                "fase": "get_login",
+                "status_code": getattr(resp_login, "status_code", None),
+                "token_encontrado": bool(token),
+                "motivo": "ok",
+                "raw": getattr(resp_login, "text", ""),
+            }
+        )
+
         resp_post = self.http_requisitions.req_post(
-            url=self.url._url_login(),
+            url=url_login,
             headers=headers(),
             payload=payload_de_login(token=token),
         )
-        validar_resposta_http(resp_post, tipo_esperado="html", contexto=f"url={self.url._url_login()}")
+        validar_resposta_http(resp_post, tipo_esperado="html", contexto=f"url={url_login}")
+        try:
+            _garantir_sessao_autenticada(
+                resp_post,
+                contexto=f"url={url_login}",
+                extract_log=self.extract_log,
+                em_post_login=True,
+            )
+        except ErroAutenticacao as erro:
+            motivo, _ = _extrair_erro_login_vonix(getattr(resp_post, "text", ""), em_post_login=True)
+            self.raw_login_fases.append(
+                {
+                    "fase": "post_login",
+                    "status_code": getattr(resp_post, "status_code", None),
+                    "token_encontrado": bool(token),
+                    "motivo": motivo,
+                    "raw": getattr(resp_post, "text", ""),
+                }
+            )
+            raise
+
+        self.raw_login_fases.append(
+            {
+                "fase": "post_login",
+                "status_code": getattr(resp_post, "status_code", None),
+                "token_encontrado": bool(token),
+                "motivo": "ok",
+                "raw": getattr(resp_post, "text", ""),
+            }
+        )
         self._autenticado = True
-        self._authenticity_token = self._extrair_csrf_token(resp_post) or token
 
     def fluxo_fila(self) -> requests.Response:
         if not self._autenticado:
@@ -107,8 +216,11 @@ class ConfigVonix:
             payload={},
         )
         validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
-        self._authenticity_token = self._extrair_csrf_token(resp) or self._authenticity_token
-        return resp
+        try:
+            return _garantir_sessao_autenticada(resp, contexto=f"url={url}", extract_log=self.extract_log)
+        except ErroAutenticacao:
+            self._autenticado = False
+            raise
 
 
 class GetDadosVonix:
@@ -147,13 +259,8 @@ class GetDadosVonix:
             headers=headers(),
             payload={},
         )
-        return validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
-
-    def coletar_operadores_ativos(self, equipe: str | None = None) -> requests.Response:
-        """Coleta o HTML de operadores ativos do Vonix (``/admin/agents``)."""
-        if not self.config_vonix._autenticado:
-            self.config_vonix.autenticar()
-        return self._get_agentes_ativos(equipe)
+        validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
+        return _garantir_sessao_autenticada(resp, contexto=f"url={url}")
 
     def _get_desempenho(self, equipe: str) -> requests.Response:
         url = self.url._url_get_desempenho(equipe)
@@ -162,26 +269,8 @@ class GetDadosVonix:
             headers=headers(),
             payload={},
         )
-        return validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
-
-    def _post_set_show_queue(self, equipe: str, return_to: str, referer: str) -> requests.Response:
-        if not self.config_vonix._authenticity_token:
-            self.config_vonix.fluxo_fila()
-        post_headers = headers()
-        post_headers["Content-Type"] = "application/x-www-form-urlencoded"
-        post_headers["Referer"] = referer
-        post_headers["Origin"] = self.url_base
-        url = self.url._url_set_show_queue()
-        resp = self.http_requisitions.req_post(
-            url=url,
-            headers=post_headers,
-            payload=[
-                ("authenticity_token", self.config_vonix._authenticity_token or ""),
-                ("return_to", return_to),
-                ("queue_id[]", equipe),
-            ],
-        )
-        return validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
+        validar_resposta_http(resp, tipo_esperado="html", contexto=f"url={url}")
+        return _garantir_sessao_autenticada(resp, contexto=f"url={url}")
 
     @staticmethod
     def _montar_params_chamadas(
@@ -240,9 +329,13 @@ class GetDadosVonix:
             headers=headers(),
             payload=params,
         )
-        return validar_resposta_http(
+        validar_resposta_http(
             resp,
             tipo_esperado="html",
+            contexto=f"url={url} equipe={equipe or 'ALL'} data={data_ref} status={status_select or 'all'}",
+        )
+        return _garantir_sessao_autenticada(
+            resp,
             contexto=f"url={url} equipe={equipe or 'ALL'} data={data_ref} status={status_select or 'all'}",
         )
 
@@ -281,6 +374,10 @@ class GetDadosVonix:
             url=url,
             headers=headers(),
             payload=params,
+        )
+        _garantir_sessao_autenticada(
+            resp,
+            contexto=f"url={url} equipe={equipe or 'ALL'} data={ref_data} to_csv=1",
         )
         return validar_resposta_http(
             resp,

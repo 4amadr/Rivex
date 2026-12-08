@@ -7,8 +7,9 @@ from src.rivex.config.settings import CredenciaisVenditore, Settings
 from src.rivex.data_processing.venditore.venditore_cleaning import VenditoreCleaning
 from src.rivex.database.config_database import conexao_rivex
 from src.rivex.database.database_operadora.database_venditore import DatabaseVenditore
+from src.rivex.database.database_raw.raw_data import enviar_venditore_raw
 from src.rivex.domain.registros import ResumoExecucao
-from src.rivex.environments.operadoras.venditore.venditore import coletar_dados_venditore
+from src.rivex.environments.operadoras.sip6.sip6_scrap import coletar_dados_venditore
 from src.rivex.utils.infra_utils.date_config import DateConfig
 from src.rivex.utils.logging_config import PipelineLogger
 
@@ -33,17 +34,31 @@ class PipelineVenditore:
         db_settings = self.settings.db if self.settings is not None else None
         persistidos = 0
 
-        with conexao_rivex(db_settings) as conn:
-            coleta = coletar_dados_venditore(
-                data_ref=data_ref,
-                persistir_raw=persistir_raw,
-                credenciais=self.credenciais,
-                conexao_compartilhada=conn,
-                db_settings=db_settings,
-            )
-            registros = self.limpeza.limpar_coleta(coleta.paginas_html, data_ref)
-            if registros:
-                persistidos = DatabaseVenditore(conexao_compartilhada=conn).salvar_registros(registros)
+        coleta = coletar_dados_venditore(
+            data_ref=data_ref,
+            persistir_raw=False,
+            credenciais=self.credenciais,
+            conexao_compartilhada=None,
+            db_settings=None,
+            operadora=self.nome,
+        )
+        registros = self.limpeza.limpar_coleta(coleta.paginas_html, data_ref)
+
+        if (persistir_raw and coleta.paginas_html) or registros:
+            with conexao_rivex(db_settings) as conn:
+                if persistir_raw and coleta.paginas_html:
+                    enviar_venditore_raw(
+                        paginas_html=coleta.paginas_html,
+                        data_coleta=data_ref,
+                        conexao_compartilhada=conn,
+                        db_settings=db_settings,
+                        operadora=self.nome,
+                    )
+                if registros:
+                    persistidos = DatabaseVenditore(
+                        conexao_compartilhada=conn,
+                        operadora=self.nome,
+                    ).salvar_registros(registros)
 
         total = len(registros)
         self.log.fim(

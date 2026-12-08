@@ -18,11 +18,8 @@ if str(ROOT_DIR) not in sys.path:
 from src.rivex.config.settings import DatabaseSettings, carregar_settings
 
 SCHEMAS_PROJETO = (
-    "clientes",
-    "dados_discador",
-    "dados_operadora",
-    "dados_raw",
-    "indicadores",
+    "raw",
+    "core",
     "resumo",
 )
 LIMITE_FREE_SUPABASE_MB = 500.0
@@ -231,7 +228,7 @@ def main() -> int:
     parser.add_argument(
         "--excluir-raw",
         action="store_true",
-        help="Exclui o schema dados_raw do dump e da migração.",
+        help="Exclui o schema raw do dump e da migração.",
     )
     parser.add_argument(
         "--limpar-dump",
@@ -250,7 +247,7 @@ def main() -> int:
         return 1
 
     schemas_alvo = tuple(
-        s for s in SCHEMAS_PROJETO if not (args.excluir_raw and s == "dados_raw")
+        s for s in SCHEMAS_PROJETO if not (args.excluir_raw and s in ("raw", "dados_raw"))
     )
     tamanhos = consultar_tamanhos_schemas(settings.db, schemas_alvo=schemas_alvo)
     schemas_existentes = exibir_diagnostico(tamanhos)

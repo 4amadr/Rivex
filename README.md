@@ -1,6 +1,6 @@
 # Rivex
 
-> Plataforma de automação ETL em Python para coleta, higienização, validação (**Pydantic**) e carga idempotente (**PostgreSQL / Supabase**) de indicadores operacionais de **discadores telefônicos**, **operadoras** e **gestão administrativa (Trello)**.
+> Plataforma de automação ETL em Python para coleta, higienização, validação (**Pydantic**) e carga idempotente (**PostgreSQL**) de indicadores operacionais de **discadores telefônicos**, **operadoras** e **gestão administrativa (Trello)**.
 
 ---
 
@@ -50,7 +50,7 @@ flowchart TD
     DB --> PIP
     PIP --> MAIN["main.py"]
     DB_IND["database_indicadores/database_desempenho.py"] --> MAIN
-    CFG --> SCRIPTS["scripts/ (manage_callix_tokens.py, migrar_para_supabase.py)"]
+    CFG --> SCRIPTS["scripts/ (manage_callix_tokens.py)"]
     ENV --> SCRIPTS
 ```
 
@@ -61,7 +61,7 @@ flowchart TD
 ```text
 Rivex_v2.0/
 ├── main.py                                           # Orquestrador CLI (--pipeline callix|ipbox|vonix|venditore|all --data YYYY-MM-DD)
-├── run_rivex.bat                                     # Execução agendada (Windows Task Scheduler): ETL + sync Supabase
+├── run_rivex.bat                                     # Execução agendada (Windows Task Scheduler): ETL
 ├── pyproject.toml                                    # Configuração Pyright (extraPaths = ["."])
 ├── pytest.ini                                        # Configuração pytest (pythonpath = ., testpaths = tests)
 ├── requirements.txt                                  # Dependências de produção
@@ -77,8 +77,7 @@ Rivex_v2.0/
 ├── scripts/
 │   ├── bootstrap_postgres.sql                        # Migração SQL idempotente (schemas, índices únicos, desempenho_pipeline)
 │   ├── vincular_equipe_tech.sql                      # Migração SQL de clientes.equipe_tech e views do schema resumo
-│   ├── manage_callix_tokens.py                       # CLI para listar, definir e auditar tokens Bearer por cliente Callix
-│   └── migrar_para_supabase.py                       # Diagnóstico de tamanho e dump/restore (pg_dump/psql) para Supabase
+│   └── manage_callix_tokens.py                       # CLI para listar, definir e auditar tokens Bearer por cliente Callix
 ├── logging_execution/                                # Logs locais gerados em runtime (por categoria e serviço)
 │   ├── extract/{callix,ipbox,vonix}/
 │   ├── transform/{callix,ipbox,vonix}/
@@ -211,8 +210,7 @@ Rivex_v2.0/
 
 ### 1. Pré-requisitos
 - **Python 3.13** (alvo do CI em `.github/workflows/ci.yml`; compatível com Python 3.11+)
-- **PostgreSQL** (local ou **Supabase** via Session Pooler com `SSLMODE_DB=require`)
-- Ferramentas CLI `pg_dump` e `psql` (necessárias apenas para `scripts/migrar_para_supabase.py --executar`)
+- **PostgreSQL**
 
 ### 2. Instalação
 
@@ -233,7 +231,6 @@ Crie um arquivo `.env` na raiz do projeto com base em `.env.example`:
 - **Venditore:** `URL_VENDITORE`, `LOGIN_VENDITORE`, `SENHA_VENDITORE`
 - **Trello (Administrativo):** `TRELLO_API_KEY`, `TRELLO_TOKEN`, `TRELLO_BOARD_ID`, `URL_TRELLO` (opcional)
 - **Execução e logs:** `MAX_FALHAS_PIPELINE`, `RIVEX_LOG_DIR` (opcional)
-- **Migração Supabase (`scripts/migrar_para_supabase.py`):** `SUPABASE_HOST`, `SUPABASE_PORT`, `SUPABASE_DB`, `SUPABASE_USER`, `SUPABASE_PASSWORD`
 
 ---
 
@@ -266,10 +263,6 @@ python -m src.rivex.pipeline.pipeline_administrativo.pipeline_adm
 python scripts/manage_callix_tokens.py listar
 python scripts/manage_callix_tokens.py definir --equipe "<nome_equipe>"
 python scripts/manage_callix_tokens.py auditar
-
-# Diagnosticar tamanho dos schemas locais e migrar Silver/Resumo para o Supabase
-python scripts/migrar_para_supabase.py --apenas-diagnostico
-python scripts/migrar_para_supabase.py --executar --excluir-raw --limpar-dump
 ```
 
 Scripts SQL manuais idempotentes:
@@ -282,7 +275,7 @@ Scripts SQL manuais idempotentes:
 run_rivex.bat
 ```
 
-Executa em sequência `main.py --pipeline all` e `scripts\migrar_para_supabase.py --executar --excluir-raw --limpar-dump`, redirecionando a saída para `logging_execution\system\scheduler\rivex_cron.log`.
+Executa `main.py --pipeline all`, redirecionando a saída para `logging_execution\system\scheduler\rivex_cron.log`.
 
 ### GitHub Actions (`.github/workflows/`)
 - **`ci.yml`:** executa `pytest -v` em Python 3.13 a cada `push` e `pull_request` nas branches `main` e `master`.

@@ -8,7 +8,7 @@ from src.rivex.database.config_database import ConexaoDatabaseRivex
 
 
 class DatabaseClientesCallix(RepositorioCatalogoClientes):
-    """Especialização do catálogo unificado para ``clientes.clientes_callix``."""
+    """Especialização do catálogo unificado para ``core.clientes_callix_coletados``."""
 
     def __init__(
         self,
@@ -19,8 +19,9 @@ class DatabaseClientesCallix(RepositorioCatalogoClientes):
         conn = conexao_compartilhada or ConexaoDatabaseRivex(db_settings=db_settings)
         super().__init__(
             discador="callix",
-            tabela_alvo="clientes_callix",
-            view_ativos="vw_clientes_ativos",
+            tabela_alvo="clientes_callix_coletados",
+            view_ativos="vw_clientes_ativos_callix",
+            view_schema="resumo",
             conexao_compartilhada=conn,
         )
         self._possui_conexao = possui_propia

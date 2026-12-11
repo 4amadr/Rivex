@@ -87,3 +87,18 @@ class TestCloudDatabaseSslConfig:
                 port="5432",
                 sslmode="require",
             )
+
+    def test_carregar_settings_permite_senha_db_vazia_para_trust_local(self, monkeypatch):
+        monkeypatch.setattr("src.rivex.config.settings.load_dotenv", lambda *a, **kw: None)
+        monkeypatch.setenv("HOST_DB", "localhost")
+        monkeypatch.setenv("PORT_DB", "5432")
+        monkeypatch.setenv("DATABASE_CONTECH", "contech_data")
+        monkeypatch.setenv("USER_DB", "postgres")
+        monkeypatch.setenv("SENHA_DB", "")
+
+        settings = carregar_settings()
+        assert settings.db is not None
+        assert settings.db.host == "localhost"
+        assert settings.db.database == "contech_data"
+        assert settings.db.user == "postgres"
+        assert settings.db.password == ""

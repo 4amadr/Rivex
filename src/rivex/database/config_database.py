@@ -95,7 +95,74 @@ class DatabaseBase:
         self.conexao = self.db.conexao
         self.query_insert_chamada = query_insert_chamada
         self.query_insert_operador = query_insert_operador
+        self.servico = (servico or "database").strip().lower()
         self.load_log = LoadLogger(servico)
+        self._mapa_tech_trello: Optional[dict[str, int]] = None
+
+    def _carregar_mapa_tech_trello(self) -> dict[str, int]:
+        """Carrega mapa ``{equipe_normalizada: tech}`` a partir de ``core.clientes_cadastrados`` (Trello) e ``core.equipe_tech``."""
+        if self._mapa_tech_trello is not None:
+            return self._mapa_tech_trello
+
+        from src.rivex.data_processing.administrativo.equipe_tech_matcher import (
+            extrair_tech_da_equipe,
+            normalizar_chave_nome,
+        )
+
+        mapa: dict[str, int] = {}
+        try:
+            with self.conexao.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT equipe, tech
+                    FROM core.equipe_tech
+                    WHERE discador = %s AND tech IS NOT NULL;
+                    """,
+                    (self.servico,),
+                )
+                for row in cur.fetchall() or []:
+                    if isinstance(row, (tuple, list)) and len(row) >= 2 and row[1] is not None:
+                        mapa[normalizar_chave_nome(str(row[0]))] = int(row[1])
+
+                cur.execute(
+                    """
+                    SELECT tech, cliente_nome
+                    FROM core.clientes_cadastrados
+                    ORDER BY CASE WHEN lower(btrim(status)) = 'ativo' THEN 0 ELSE 1 END, tech;
+                    """
+                )
+                for row in cur.fetchall() or []:
+                    if isinstance(row, (tuple, list)) and len(row) >= 2 and row[0] is not None:
+                        chave = normalizar_chave_nome(str(row[1]))
+                        if chave and chave not in mapa:
+                            mapa[chave] = int(row[0])
+                        tech_int = int(row[0])
+                        mapa.setdefault(f"__tech__:{tech_int}", tech_int)
+        except Exception:
+            mapa = {}
+
+        self._mapa_tech_trello = mapa
+        return mapa
+
+    def resolver_tech_trello(self, equipe: str, tech_fallback: int = 0) -> int:
+        """Resolve ``tech`` usando ``core.clientes_cadastrados`` (Trello API) como fonte principal."""
+        from src.rivex.data_processing.administrativo.equipe_tech_matcher import (
+            extrair_tech_da_equipe,
+            normalizar_chave_nome,
+        )
+
+        mapa = self._carregar_mapa_tech_trello()
+        chave = normalizar_chave_nome(equipe)
+        if chave and chave in mapa:
+            return mapa[chave]
+        if chave.endswith("contech") and len(chave) > 7:
+            chave_sem_sufixo = chave[:-7]
+            if chave_sem_sufixo in mapa:
+                return mapa[chave_sem_sufixo]
+        tech_regex = extrair_tech_da_equipe(equipe)
+        if tech_regex and f"__tech__:{tech_regex}" in mapa:
+            return tech_regex
+        return int(tech_fallback or 0)
 
     def criar_tabelas(
         self,
@@ -125,7 +192,19 @@ class DatabaseBase:
         agentes: list[OperadorRegistro],
     ) -> None:
         cliente_dict = dados_cliente.model_dump()
-        agentes_dicts = [agente.model_dump() for agente in agentes]
+        tech_resolvida = self.resolver_tech_trello(
+            cliente_dict.get("cliente", ""),
+            int(cliente_dict.get("tech") or 0),
+        )
+        cliente_dict["tech"] = tech_resolvida
+        agentes_dicts = []
+        for agente in agentes:
+            item = agente.model_dump()
+            item["tech"] = self.resolver_tech_trello(
+                item.get("cliente", ""),
+                int(item.get("tech") or tech_resolvida),
+            )
+            agentes_dicts.append(item)
         try:
             self.cursor.execute(self.query_insert_chamada, cliente_dict)
             if agentes_dicts:

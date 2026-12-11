@@ -16,7 +16,6 @@ class DatabaseVonix:
         self.query_criar_tabela_chamadas = """
             CREATE TABLE IF NOT EXISTS core.chamadas_cliente (
                 discador TEXT NOT NULL,
-                id INTEGER,
                 tech INTEGER NOT NULL DEFAULT 0,
                 equipe TEXT NOT NULL,
                 data DATE NOT NULL,
@@ -32,19 +31,22 @@ class DatabaseVonix:
             );
         """
         self.query_criar_tabela_agentes = """
-            CREATE TABLE IF NOT EXISTS core.lic_vonix (
-                matricula TEXT NOT NULL,
-                id INTEGER NOT NULL,
+            CREATE TABLE IF NOT EXISTS core.lic_clientes (
+                discador TEXT NOT NULL,
+                matricula TEXT NOT NULL DEFAULT '',
+                id INTEGER,
+                tech INTEGER NOT NULL DEFAULT 0,
+                equipe TEXT NOT NULL,
                 nome_operador TEXT NOT NULL,
-                fila TEXT NOT NULL,
                 data DATE NOT NULL,
-                PRIMARY KEY (matricula, data)
+                ativo BOOLEAN NOT NULL DEFAULT TRUE,
+                atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (discador, equipe, matricula, nome_operador, data)
             );
         """
         self.query_criar_tabela_chamadas_agentes = """
             CREATE TABLE IF NOT EXISTS core.chamadas_agente (
                 discador TEXT NOT NULL,
-                id INTEGER,
                 tech INTEGER NOT NULL DEFAULT 0,
                 equipe TEXT NOT NULL,
                 data DATE NOT NULL,
@@ -55,15 +57,14 @@ class DatabaseVonix:
         """
         self.query_chamadas = """
             INSERT INTO core.chamadas_cliente (
-                discador, id, tech, equipe, data, chamadas, completas,
+                discador, tech, equipe, data, chamadas, completas,
                 recusadas, abandonadas, agressividade, rota_cliente
             )
             VALUES (
-                'vonix', %(id)s, %(tech)s, %(cliente)s, %(data)s, %(chamadas)s, %(aceitas)s,
+                'vonix', %(tech)s, %(cliente)s, %(data)s, %(chamadas)s, %(aceitas)s,
                 %(recusadas)s, %(abandonadas)s, %(agressividade)s, %(rota_cliente)s
             )
-            ON CONFLICT (discador, id, data) DO UPDATE SET
-                equipe = EXCLUDED.equipe,
+            ON CONFLICT (discador, tech, equipe, data) DO UPDATE SET
                 chamadas = EXCLUDED.chamadas,
                 completas = EXCLUDED.completas,
                 recusadas = EXCLUDED.recusadas,
@@ -72,27 +73,26 @@ class DatabaseVonix:
                 rota_cliente = EXCLUDED.rota_cliente;
         """
         self.query_agentes = """
-            INSERT INTO core.lic_vonix (
-                matricula, id, nome_operador, fila, data
+            INSERT INTO core.lic_clientes (
+                discador, matricula, id, tech, equipe, nome_operador, data
             )
             VALUES (
-                %(matricula)s, %(id)s, %(nome_operador)s, %(fila)s, %(data)s
+                'vonix', %(matricula)s, %(id)s, %(tech)s, %(fila)s, %(nome_operador)s, %(data)s
             )
-            ON CONFLICT (matricula, data) DO UPDATE SET
+            ON CONFLICT (discador, equipe, matricula, nome_operador, data) DO UPDATE SET
                 id = EXCLUDED.id,
-                nome_operador = EXCLUDED.nome_operador,
-                fila = EXCLUDED.fila;
+                tech = EXCLUDED.tech,
+                atualizado_em = NOW();
         """
         self.query_chamadas_agentes = """
             INSERT INTO core.chamadas_agente (
-                discador, tech, equipe, data, nome_agente, chamadas_agente, id
+                discador, tech, equipe, data, nome_agente, chamadas_agente
             )
             VALUES (
-                'vonix', %(tech)s, %(equipe)s, %(data)s, %(nome_agente)s, %(chamadas_agente)s, %(id)s
+                'vonix', %(tech)s, %(equipe)s, %(data)s, %(nome_agente)s, %(chamadas_agente)s
             )
             ON CONFLICT (discador, tech, equipe, data, nome_agente) DO UPDATE SET
-                chamadas_agente = EXCLUDED.chamadas_agente,
-                id = EXCLUDED.id;
+                chamadas_agente = EXCLUDED.chamadas_agente;
         """
 
         self.db = DatabaseBase(
@@ -107,8 +107,6 @@ class DatabaseVonix:
             self.query_criar_tabela_agentes,
             migracoes=[
                 self.query_criar_tabela_chamadas_agentes,
-                "CREATE UNIQUE INDEX IF NOT EXISTS ux_core_chamadas_cliente_discador_id_data ON core.chamadas_cliente (discador, id, data);",
-                "CREATE UNIQUE INDEX IF NOT EXISTS ux_core_chamadas_agente_discador_id_data_agente ON core.chamadas_agente (discador, id, data, nome_agente);",
             ],
         )
 
@@ -119,15 +117,29 @@ class DatabaseVonix:
         chamadas_agentes: list[dict[str, Any]] | list[OperadorRegistro] | None = None,
     ) -> None:
         cliente_dict = dados_chamadas.model_dump()
+        tech_trello = self.db.resolver_tech_trello(
+            cliente_dict.get("cliente", ""),
+            int(cliente_dict.get("tech") or 0),
+        )
+        cliente_dict["tech"] = tech_trello
         agentes_dicts: list[dict[str, Any]] = []
         for agente in agentes:
             if isinstance(agente, dict):
-                agentes_dicts.append(agente)
+                item_ag = dict(agente)
+                item_ag["tech"] = self.db.resolver_tech_trello(
+                    str(item_ag.get("fila") or cliente_dict.get("cliente") or ""),
+                    int(item_ag.get("tech") or tech_trello),
+                )
+                agentes_dicts.append(item_ag)
             else:
                 agentes_dicts.append(
                     {
                         "matricula": agente.operador_id or f"{dados_chamadas.id}:{agente.nome_operador.strip().lower()}",
                         "id": dados_chamadas.id,
+                        "tech": self.db.resolver_tech_trello(
+                            agente.cliente,
+                            int(agente.tech or tech_trello),
+                        ),
                         "nome_operador": agente.nome_operador,
                         "fila": agente.cliente,
                         "data": agente.data,
@@ -137,11 +149,19 @@ class DatabaseVonix:
         chamadas_agentes_dicts: list[dict[str, Any]] = []
         for agente in chamadas_agentes or []:
             if isinstance(agente, dict):
-                chamadas_agentes_dicts.append(agente)
+                item_ca = dict(agente)
+                item_ca["tech"] = self.db.resolver_tech_trello(
+                    str(item_ca.get("equipe") or cliente_dict.get("cliente") or ""),
+                    int(item_ca.get("tech") or tech_trello),
+                )
+                chamadas_agentes_dicts.append(item_ca)
             else:
                 chamadas_agentes_dicts.append(
                     {
-                        "tech": agente.tech,
+                        "tech": self.db.resolver_tech_trello(
+                            agente.cliente,
+                            int(agente.tech or tech_trello),
+                        ),
                         "equipe": agente.cliente,
                         "data": agente.data,
                         "nome_agente": agente.nome_operador,

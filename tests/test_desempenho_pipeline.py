@@ -126,6 +126,6 @@ def test_main_mede_e_envia_desempenho_de_todas_as_pipelines():
     mock_enviar.assert_called_once()
     kwargs = mock_enviar.call_args.kwargs
     assert kwargs["data_ref"] == date(2026, 11, 22)
-    assert set(kwargs["tempos_pipelines"].keys()) == {"callix", "ipbox", "vonix", "pentagono"}
+    assert set(kwargs["tempos_pipelines"].keys()) == {"callix", "ipbox", "vonix", "voros"}
     assert kwargs["total"] == round(sum(kwargs["tempos_pipelines"].values()), 2)
     assert kwargs["db_settings"] is fake_settings.db

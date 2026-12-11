@@ -16,7 +16,6 @@ class DatabaseCallix:
         self.query_criar_tabela_chamadas = """
             CREATE TABLE IF NOT EXISTS core.chamadas_cliente (
                 discador TEXT NOT NULL,
-                id INTEGER,
                 tech INTEGER NOT NULL DEFAULT 0,
                 equipe TEXT NOT NULL,
                 data DATE NOT NULL,
@@ -34,7 +33,6 @@ class DatabaseCallix:
         self.query_criar_tabela_agentes = """
             CREATE TABLE IF NOT EXISTS core.chamadas_agente (
                 discador TEXT NOT NULL,
-                id INTEGER,
                 tech INTEGER NOT NULL DEFAULT 0,
                 equipe TEXT NOT NULL,
                 data DATE NOT NULL,
@@ -45,16 +43,15 @@ class DatabaseCallix:
         """
         self.query_chamadas = """
             INSERT INTO core.chamadas_cliente (
-                discador, id, tech, equipe, data, chamadas, completas, recusadas,
+                discador, tech, equipe, data, chamadas, completas, recusadas,
                 abandonadas, agressividade, operadores_contratados, valor_cliente, rota_cliente
             )
             VALUES (
-                'callix', %(id)s, %(tech)s, %(cliente)s, %(data)s, %(chamadas)s, %(aceitas)s,
+                'callix', %(tech)s, %(cliente)s, %(data)s, %(chamadas)s, %(aceitas)s,
                 %(recusadas)s, %(abandonadas)s, %(agressividade)s,
                 %(operadores_contratados)s, %(lucro_empresa)s, %(rota_cliente)s
             )
-            ON CONFLICT (discador, id, data) DO UPDATE SET
-                equipe = EXCLUDED.equipe,
+            ON CONFLICT (discador, tech, equipe, data) DO UPDATE SET
                 chamadas = EXCLUDED.chamadas,
                 completas = EXCLUDED.completas,
                 recusadas = EXCLUDED.recusadas,
@@ -66,13 +63,12 @@ class DatabaseCallix:
         """
         self.query_agentes = """
             INSERT INTO core.chamadas_agente (
-                discador, id, tech, equipe, data, nome_agente, chamadas_agente
+                discador, tech, equipe, data, nome_agente, chamadas_agente
             )
             VALUES (
-                'callix', %(id)s, %(tech)s, %(cliente)s, %(data)s, %(nome_operador)s, %(chamada_aceita)s
+                'callix', %(tech)s, %(cliente)s, %(data)s, %(nome_operador)s, %(chamada_aceita)s
             )
-            ON CONFLICT (discador, id, data, nome_agente) DO UPDATE SET
-                equipe = EXCLUDED.equipe,
+            ON CONFLICT (discador, tech, equipe, data, nome_agente) DO UPDATE SET
                 chamadas_agente = EXCLUDED.chamadas_agente;
         """
 
@@ -86,25 +82,33 @@ class DatabaseCallix:
         self.db.criar_tabelas(
             query_tabela_chamadas=self.query_criar_tabela_chamadas,
             query_tabela_agentes=self.query_criar_tabela_agentes,
-            migracoes=[
-                "CREATE UNIQUE INDEX IF NOT EXISTS ux_core_chamadas_cliente_discador_id_data ON core.chamadas_cliente (discador, id, data);",
-                "CREATE UNIQUE INDEX IF NOT EXISTS ux_core_chamadas_agente_discador_id_data_agente ON core.chamadas_agente (discador, id, data, nome_agente);",
-            ],
         )
 
     def db_callix(self, dados_chamadas: ClienteRegistro, agentes: list[OperadorRegistro]) -> None:
         tem_operador_real = any(a.nome_operador != "sem agente" for a in agentes)
         cliente_dict = dados_chamadas.model_dump()
-        agentes_dicts = [agente.model_dump() for agente in agentes]
+        tech_resolvida = self.db.resolver_tech_trello(
+            cliente_dict.get("cliente", ""),
+            int(cliente_dict.get("tech") or 0),
+        )
+        cliente_dict["tech"] = tech_resolvida
+        agentes_dicts = []
+        for agente in agentes:
+            item = agente.model_dump()
+            item["tech"] = self.db.resolver_tech_trello(
+                item.get("cliente", ""),
+                int(item.get("tech") or tech_resolvida),
+            )
+            agentes_dicts.append(item)
         try:
             self.db.cursor.execute(self.query_chamadas, cliente_dict)
             if tem_operador_real:
                 self.db.cursor.execute(
                     """
                     DELETE FROM core.chamadas_agente
-                    WHERE discador = 'callix' AND id = %s AND data = %s AND nome_agente = 'sem agente';
+                    WHERE discador = 'callix' AND tech = %s AND equipe = %s AND data = %s AND nome_agente = 'sem agente';
                     """,
-                    (dados_chamadas.id, dados_chamadas.data),
+                    (tech_resolvida, dados_chamadas.cliente, dados_chamadas.data),
                 )
             if agentes_dicts:
                 self.db.cursor.executemany(self.query_agentes, agentes_dicts)

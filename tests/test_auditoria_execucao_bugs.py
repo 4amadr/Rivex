@@ -536,5 +536,5 @@ class TestMainDomainAndScriptsBugs:
         assert "'sem agente'" in sql_script
         assert "o.operadora" in sql_script
         assert "vw_resumo_agentes" in database_equipe_tech.QUERY_VIEW_RESUMO_AGENTES if hasattr(database_equipe_tech, "QUERY_VIEW_RESUMO_AGENTES") else False
-        assert "nome_operadora" in database_equipe_tech.QUERY_VIEW_RESUMO_OPERADORA
+        assert "operadora" in database_equipe_tech.QUERY_VIEW_RESUMO_OPERADORA
         assert "custo_pa" in database_equipe_tech.QUERY_VIEW_RESUMO_OPERADORA

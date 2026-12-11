@@ -127,7 +127,7 @@ DROP VIEW IF EXISTS resumo.vw_resumo_operadora;
 CREATE VIEW resumo.vw_resumo_operadora AS
 WITH operadoras_unificadas AS (
     SELECT
-        initcap(COALESCE(NULLIF(btrim(o.operadora), ''), 'venditore'))::text AS nome_operadora,
+        initcap(COALESCE(NULLIF(btrim(o.operadora), ''), 'venditore'))::text AS operadora,
         o.tech,
         o.data,
         COALESCE(o.custo, 0::numeric) AS custo,
@@ -194,7 +194,7 @@ agentes_sem_tech_operadora AS (
     GROUP BY ab.data
 )
 SELECT
-    o.nome_operadora,
+    o.operadora,
     o.tech,
     COALESCE(
         CASE WHEN dp.tipo = 'geral'::text THEN dp.nome_exibicao END,

@@ -250,7 +250,7 @@ class TestRawDataEClientesLoad:
 
         conn_sem_id = _fake_db_conn()
         conn_sem_id.cursor.fetchone.return_value = None
-        with pytest.raises(RuntimeError, match="Coluna 'id' ausente em core.clientes_vonix"):
+        with pytest.raises(RuntimeError, match="Coluna 'id' ausente em core.clientes_discador"):
             DatabaseClientesVonix(conexao_compartilhada=conn_sem_id)
         conn_sem_id.conexao.rollback.assert_called_once()
         conn_sem_id.conexao.commit.assert_not_called()

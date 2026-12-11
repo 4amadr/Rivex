@@ -12,6 +12,7 @@ from src.rivex.pipeline.pipeline_discador.pipeline_ipbox import PipelineIpbox
 from src.rivex.pipeline.pipeline_discador.pipeline_vonix import PipelineVonix
 from src.rivex.pipeline.pipeline_operadora.pipeline_pentagono import PipelinePentagono
 from src.rivex.pipeline.pipeline_operadora.pipeline_venditore import PipelineVenditore
+from src.rivex.pipeline.pipeline_operadora.pipeline_voros import PipelineVoros
 from src.rivex.utils.infra_utils.date_config import DateConfig
 from src.rivex.utils.infra_utils.execution_timer import CronometroPipelines
 from src.rivex.utils.logging_config import PipelineLogger
@@ -24,9 +25,10 @@ PIPELINES: dict[str, type] = {
     "vonix": PipelineVonix,
     "pentagono": PipelinePentagono,
     "venditore": PipelineVenditore,
+    "voros": PipelineVoros,
 }
 
-PIPELINES_INATIVAS: frozenset[str] = frozenset({"venditore"})
+PIPELINES_INATIVAS: frozenset[str] = frozenset({"venditore", "pentagono"})
 
 
 def _parse_data(valor: str) -> date:

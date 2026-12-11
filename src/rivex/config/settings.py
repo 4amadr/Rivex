@@ -46,13 +46,13 @@ def carregar_settings(pipeline: str | None = None) -> Settings:
     sslmode = (os.getenv("SSLMODE_DB") or "prefer").strip()
 
     db_settings = None
-    if host and database and user and password:
+    if host and database and user:
         db_settings = DatabaseSettings(
             host=host,
             port=port,
             database=database,
             user=user,
-            password=password,
+            password=password or "",
             sslmode=sslmode,
         )
 
@@ -93,6 +93,19 @@ class CredenciaisPentagono:
         self.url_base = normalizar_url_base(url_base if url_base is not None else (os.getenv("URL_PENTAGONO") or ""))
         self.usuario = (usuario if usuario is not None else (os.getenv("LOGIN_PENTAGONO") or "")).strip()
         self.senha = (senha if senha is not None else (os.getenv("SENHA_PENTAGONO") or "")).strip()
+
+
+class CredenciaisVoros:
+    def __init__(self, url_base: str | None = None, token: str | None = None):
+        _carregar_dotenv_seguro()
+        url_bruta = (
+            url_base
+            if url_base is not None
+            else (os.getenv("URL_VOROS") or "http://seguro.voros.com.br/contaonline/app")
+        )
+        token_bruto = token if token is not None else (os.getenv("TOKEN_VOROS") or "")
+        self.url_base = normalizar_url_base(url_bruta)
+        self.token = token_bruto.strip().strip('"').strip("'")
 
 
 class CredenciaisTrello:

@@ -18,7 +18,7 @@ class ClienteRegistro(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    id: int = Field(default_factory=gerar_id_cliente, ge=1, le=999999)
+    id: int = Field(default_factory=gerar_id_cliente, ge=0, le=999999)
     discador: Literal["Callix", "IPBox", "Vonix"]
     tech: int = Field(default=0, ge=0)
     cliente: str = Field(..., min_length=1)
@@ -74,7 +74,7 @@ class OperadorRegistro(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    id: int = Field(..., ge=1, le=999999)
+    id: int = Field(default=0, ge=0, le=999999)
     discador: Literal["Callix", "IPBox", "Vonix"]
     tech: int = Field(default=0, ge=0)
     cliente: str = Field(..., min_length=1)

@@ -8,7 +8,7 @@ from src.rivex.database.config_database import ConexaoDatabaseRivex
 
 
 class DatabaseClientesIpbox(RepositorioCatalogoClientes):
-    """Especialização do catálogo unificado para ``clientes.clientes_ipbox``."""
+    """Especialização do catálogo unificado para ``core.clientes_discador`` (ipbox)."""
 
     def __init__(
         self,
@@ -17,7 +17,7 @@ class DatabaseClientesIpbox(RepositorioCatalogoClientes):
     ) -> None:
         super().__init__(
             discador="ipbox",
-            tabela_alvo="clientes_ipbox",
+            tabela_alvo="clientes_discador",
             view_ativos="vw_clientes_ipbox_ativos",
             conexao_compartilhada=conexao_compartilhada,
             db_settings=db_settings,

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import random
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, Optional, Protocol, runtime_checkable
 
@@ -113,6 +113,67 @@ class OperadorRegistro(BaseModel):
         if self.tech == 0 and self.discador == "Callix":
             object.__setattr__(self, "tech", self.id)
         return self
+
+
+class InfoChamadaRegistro(BaseModel):
+    """Contrato canônico de uma chamada individual limpa para Silver (``core.info_chamadas`` / ``core.chamadas_mudas``)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    discador: Literal["callix", "ipbox", "vonix"]
+    tech: int = Field(default=0, ge=0)
+    equipe: str = Field(..., min_length=1)
+    chamada_id: str = Field(..., min_length=1)
+    data: date
+    iniciada_em: Optional[datetime] = None
+    operador: str = Field(default="Desconhecido", min_length=1)
+    numero: str = Field(default="")
+    duracao_total: Optional[int] = Field(default=None, ge=0)
+    duracao_atendimento: Optional[int] = Field(default=None, ge=0)
+    encerramento_codigo: Optional[int] = None
+    encerramento_descricao: str = Field(default="Desconhecido", min_length=1)
+    audio_link: Optional[str] = None
+
+    @field_validator("discador", mode="before")
+    @classmethod
+    def _normalizar_discador(cls, valor: Any) -> str:
+        return str(valor or "").strip().lower()
+
+    @field_validator("equipe", "chamada_id", mode="before")
+    @classmethod
+    def _normalizar_obrigatorio(cls, valor: Any) -> str:
+        if valor is None:
+            raise ValueError("Campo obrigatório de chamada não pode ser nulo.")
+        texto = str(valor).strip()
+        if not texto:
+            raise ValueError("Campo obrigatório de chamada não pode ser vazio.")
+        return texto
+
+    @field_validator("operador", "encerramento_descricao", mode="before")
+    @classmethod
+    def _normalizar_texto_com_fallback(cls, valor: Any) -> str:
+        texto = str(valor).strip() if valor is not None else ""
+        return texto or "Desconhecido"
+
+    @field_validator("numero", mode="before")
+    @classmethod
+    def _normalizar_numero(cls, valor: Any) -> str:
+        return str(valor).strip() if valor is not None else ""
+
+    @field_validator("audio_link", mode="before")
+    @classmethod
+    def _normalizar_opcional(cls, valor: Any) -> Optional[str]:
+        if valor is None:
+            return None
+        texto = str(valor).strip()
+        return texto or None
+
+    @field_validator("tech", mode="before")
+    @classmethod
+    def _normalizar_tech(cls, valor: Any) -> int:
+        if valor is None or valor == "":
+            return 0
+        return int(valor)
 
 
 class ResumoExecucao(BaseModel):

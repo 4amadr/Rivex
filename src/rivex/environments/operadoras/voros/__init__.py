@@ -3,9 +3,8 @@ from src.rivex.environments.operadoras.voros.voros import (
     ResultadoColetaVoros,
     SessaoVorosExpirada,
     VorosSessionClient,
-    mascarar_token,
-    solicitar_novo_token_terminal,
 )
+from src.rivex.utils.voros_utils import mascarar_token
 
 __all__ = [
     "DEFAULT_URL_VOROS",
@@ -13,5 +12,4 @@ __all__ = [
     "SessaoVorosExpirada",
     "VorosSessionClient",
     "mascarar_token",
-    "solicitar_novo_token_terminal",
 ]

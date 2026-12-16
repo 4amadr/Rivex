@@ -33,7 +33,7 @@ REMAPA_TECH_VOROS: dict[int, int] = {
 
 TECHS_GERAIS_VOROS: tuple[tuple[int, str], ...] = (
     (2966, "tech geral voros"),
-    (2967, "tech geral voros 2"),
+    (2967, "voros ITX"),
 )
 
 

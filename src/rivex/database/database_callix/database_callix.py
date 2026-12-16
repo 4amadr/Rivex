@@ -4,7 +4,7 @@ from typing import Optional
 
 from src.rivex.config.settings import DatabaseSettings
 from src.rivex.database.config_database import ConexaoDatabaseRivex, DatabaseBase
-from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
+from src.rivex.domain.registros import ClienteRegistro, InfoChamadaRegistro, OperadorRegistro
 
 
 class DatabaseCallix:
@@ -71,6 +71,127 @@ class DatabaseCallix:
             ON CONFLICT (discador, tech, equipe, data, nome_agente) DO UPDATE SET
                 chamadas_agente = EXCLUDED.chamadas_agente;
         """
+        self.query_criar_tabela_info_chamadas = """
+            CREATE TABLE IF NOT EXISTS core.info_chamadas (
+                discador TEXT NOT NULL,
+                tech INTEGER NOT NULL DEFAULT 0,
+                equipe TEXT NOT NULL,
+                chamada_id TEXT NOT NULL,
+                data DATE NOT NULL,
+                iniciada_em TIMESTAMPTZ,
+                operador TEXT NOT NULL DEFAULT 'Desconhecido',
+                numero TEXT NOT NULL DEFAULT '',
+                duracao_total INTEGER,
+                duracao_atendimento INTEGER,
+                encerramento_codigo INTEGER,
+                encerramento_descricao TEXT NOT NULL DEFAULT 'Desconhecido',
+                audio_link TEXT,
+                atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (discador, equipe, chamada_id)
+            );
+        """
+        self.query_criar_tabela_chamadas_mudas = """
+            CREATE TABLE IF NOT EXISTS core.chamadas_mudas (
+                discador TEXT NOT NULL,
+                tech INTEGER NOT NULL DEFAULT 0,
+                equipe TEXT NOT NULL,
+                chamada_id TEXT NOT NULL,
+                data DATE NOT NULL,
+                iniciada_em TIMESTAMPTZ,
+                operador TEXT NOT NULL DEFAULT 'Desconhecido',
+                numero TEXT NOT NULL DEFAULT '',
+                duracao_total INTEGER,
+                duracao_atendimento INTEGER,
+                encerramento_codigo INTEGER,
+                encerramento_descricao TEXT NOT NULL DEFAULT 'Desconhecido',
+                audio_link TEXT,
+                atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (discador, equipe, chamada_id)
+            );
+        """
+        self.query_criar_indices_info_chamadas = [
+            "CREATE INDEX IF NOT EXISTS idx_core_info_chamadas_data ON core.info_chamadas (data);",
+            "CREATE INDEX IF NOT EXISTS idx_core_info_chamadas_discador_tech_data ON core.info_chamadas (discador, tech, data);",
+            "CREATE INDEX IF NOT EXISTS idx_core_chamadas_mudas_data ON core.chamadas_mudas (data);",
+            "CREATE INDEX IF NOT EXISTS idx_core_chamadas_mudas_discador_tech_data ON core.chamadas_mudas (discador, tech, data);",
+        ]
+        self.query_criar_view_trusted = """
+            CREATE OR REPLACE VIEW resumo.vw_info_chamadas_trusted AS
+            SELECT
+                ic.discador,
+                COALESCE(et.tech, NULLIF(ic.tech, 0), 0) AS tech,
+                COALESCE(cc.cliente_nome, btrim(ic.equipe)) AS cliente_nome,
+                ic.equipe,
+                ic.chamada_id,
+                ic.data,
+                ic.iniciada_em,
+                ic.operador,
+                ic.numero,
+                ic.duracao_total,
+                ic.duracao_atendimento,
+                ic.encerramento_codigo,
+                ic.encerramento_descricao,
+                ic.audio_link,
+                ic.atualizado_em
+            FROM core.info_chamadas ic
+            LEFT JOIN core.equipe_tech et
+                ON et.discador = ic.discador AND et.equipe = btrim(ic.equipe)
+            LEFT JOIN core.clientes_cadastrados cc
+                ON cc.tech = COALESCE(et.tech, NULLIF(ic.tech, 0))
+            WHERE ic.duracao_atendimento > 4;
+        """
+        self.query_info_chamadas = """
+            INSERT INTO core.info_chamadas (
+                discador, tech, equipe, chamada_id, data, iniciada_em,
+                operador, numero, duracao_total, duracao_atendimento,
+                encerramento_codigo, encerramento_descricao,
+                audio_link, atualizado_em
+            )
+            VALUES (
+                %(discador)s, %(tech)s, %(equipe)s, %(chamada_id)s, %(data)s, %(iniciada_em)s,
+                %(operador)s, %(numero)s, %(duracao_total)s, %(duracao_atendimento)s,
+                %(encerramento_codigo)s, %(encerramento_descricao)s,
+                %(audio_link)s, NOW()
+            )
+            ON CONFLICT (discador, equipe, chamada_id) DO UPDATE SET
+                tech = EXCLUDED.tech,
+                data = EXCLUDED.data,
+                iniciada_em = EXCLUDED.iniciada_em,
+                operador = EXCLUDED.operador,
+                numero = EXCLUDED.numero,
+                duracao_total = EXCLUDED.duracao_total,
+                duracao_atendimento = EXCLUDED.duracao_atendimento,
+                encerramento_codigo = EXCLUDED.encerramento_codigo,
+                encerramento_descricao = EXCLUDED.encerramento_descricao,
+                audio_link = EXCLUDED.audio_link,
+                atualizado_em = NOW();
+        """
+        self.query_chamadas_mudas = """
+            INSERT INTO core.chamadas_mudas (
+                discador, tech, equipe, chamada_id, data, iniciada_em,
+                operador, numero, duracao_total, duracao_atendimento,
+                encerramento_codigo, encerramento_descricao,
+                audio_link, atualizado_em
+            )
+            VALUES (
+                %(discador)s, %(tech)s, %(equipe)s, %(chamada_id)s, %(data)s, %(iniciada_em)s,
+                %(operador)s, %(numero)s, %(duracao_total)s, %(duracao_atendimento)s,
+                %(encerramento_codigo)s, %(encerramento_descricao)s,
+                %(audio_link)s, NOW()
+            )
+            ON CONFLICT (discador, equipe, chamada_id) DO UPDATE SET
+                tech = EXCLUDED.tech,
+                data = EXCLUDED.data,
+                iniciada_em = EXCLUDED.iniciada_em,
+                operador = EXCLUDED.operador,
+                numero = EXCLUDED.numero,
+                duracao_total = EXCLUDED.duracao_total,
+                duracao_atendimento = EXCLUDED.duracao_atendimento,
+                encerramento_codigo = EXCLUDED.encerramento_codigo,
+                encerramento_descricao = EXCLUDED.encerramento_descricao,
+                audio_link = EXCLUDED.audio_link,
+                atualizado_em = NOW();
+        """
 
         self.db = DatabaseBase(
             query_insert_chamada=self.query_chamadas,
@@ -83,6 +204,24 @@ class DatabaseCallix:
             query_tabela_chamadas=self.query_criar_tabela_chamadas,
             query_tabela_agentes=self.query_criar_tabela_agentes,
         )
+        self._garantir_estrutura_info_chamadas()
+
+    def _garantir_estrutura_info_chamadas(self) -> None:
+        queries = [
+            "CREATE SCHEMA IF NOT EXISTS core;",
+            "CREATE SCHEMA IF NOT EXISTS resumo;",
+            self.query_criar_tabela_info_chamadas,
+            self.query_criar_tabela_chamadas_mudas,
+            *self.query_criar_indices_info_chamadas,
+            self.query_criar_view_trusted,
+        ]
+        try:
+            for query in queries:
+                self.db.cursor.execute(query)
+            self.db.conexao.commit()
+        except Exception:
+            self.db.conexao.rollback()
+            raise
 
     def db_callix(self, dados_chamadas: ClienteRegistro, agentes: list[OperadorRegistro]) -> None:
         tem_operador_real = any(a.nome_operador != "sem agente" for a in agentes)
@@ -124,6 +263,57 @@ class DatabaseCallix:
                 "enviar_dados", erro, cliente=dados_chamadas.cliente
             )
             raise
+
+    def _salvar_lote_chamadas(
+        self,
+        chamadas: list[InfoChamadaRegistro],
+        query: str,
+        operacao: str,
+    ) -> int:
+        if not chamadas:
+            return 0
+
+        registros: list[dict] = []
+        cache_tech: dict[tuple[str, int], int] = {}
+        for chamada in chamadas:
+            item = chamada.model_dump()
+            chave = (item["equipe"], int(item.get("tech") or 0))
+            if chave not in cache_tech:
+                cache_tech[chave] = self.db.resolver_tech_trello(chave[0], chave[1])
+            item["tech"] = cache_tech[chave]
+            registros.append(item)
+
+        try:
+            self.db.cursor.executemany(query, registros)
+            self.db.conexao.commit()
+            self.db.load_log.registrar_envio_db(
+                operacao,
+                total_chamadas=len(registros),
+                cliente=registros[0]["equipe"],
+            )
+            return len(registros)
+        except Exception as erro:
+            self.db.conexao.rollback()
+            self.db.load_log.registrar_erro_db(
+                operacao, erro, cliente=registros[0]["equipe"]
+            )
+            raise
+
+    def salvar_info_chamadas(self, chamadas: list[InfoChamadaRegistro]) -> int:
+        """Persiste chamadas (< 30s com áudio) na tabela Silver ``core.info_chamadas``."""
+        return self._salvar_lote_chamadas(
+            chamadas,
+            query=self.query_info_chamadas,
+            operacao="salvar_info_chamadas",
+        )
+
+    def salvar_chamadas_mudas(self, chamadas: list[InfoChamadaRegistro]) -> int:
+        """Persiste chamadas (< 30s sem áudio) na tabela Silver ``core.chamadas_mudas``."""
+        return self._salvar_lote_chamadas(
+            chamadas,
+            query=self.query_chamadas_mudas,
+            operacao="salvar_chamadas_mudas",
+        )
 
     def fechar(self) -> None:
         self.db.fechar_db()

@@ -2,7 +2,7 @@
 
 Mapeamento validado contra `CONSUMO DIARIO JLJ.xlsx` (03/12/2026) + `core.de_para_tech`:
 - 21010896 -> tech 2966   (tech geral Voros; 03/12: R$ 1.666,584 vs 1666.58)
-- 21010897 -> tech 2967   (tech geral Voros 2; 03/12: R$ 45,642 vs 45.64)
+- 21010897 -> tech 2967   (voros ITX; 03/12: R$ 45,642 vs 45.64)
 - 21010898 -> tech 140401 (planilha 1401 -> TC Representação; 03/12: R$ 1.026,165 vs 1026.17)
 - 21010899 -> tech 123401 (planilha 1234 -> Datateck; 03/12: R$ 0,00 vs 0.00)
 

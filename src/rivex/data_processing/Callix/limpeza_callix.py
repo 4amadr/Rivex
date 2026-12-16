@@ -1,12 +1,53 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
-from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
+from src.rivex.domain.registros import ClienteRegistro, InfoChamadaRegistro, OperadorRegistro
 from src.rivex.utils.infra_utils.parsers import parse_int_seguro
 from src.rivex.utils.logging_config import TransformLogger
+
+
+MAPA_ENCERRAMENTO_CALLIX: dict[int, str] = {
+    1: "Cliente desligou",
+    2: "Operador desligou",
+    3: "Sistema desligou",
+    4: "Interrupção",
+    5: "Callback",
+    6: "Limite de tempo",
+    7: "Supervisor",
+    8: "Transferência para WhatsApp",
+}
+
+_MAPA_ENCERRAMENTO_STR_CALLIX: dict[str, tuple[int | None, str]] = {
+    "caller_hangup": (1, "Cliente desligou"),
+    "customer_hangup": (1, "Cliente desligou"),
+    "destination_hangup": (2, "Operador desligou"),
+    "agent_hangup": (2, "Operador desligou"),
+    "system_hangup": (3, "Sistema desligou"),
+    "interruption": (4, "Interrupção"),
+    "callback": (5, "Callback"),
+    "time_limit": (6, "Limite de tempo"),
+    "supervisor": (7, "Supervisor"),
+    "whatsapp_transfer": (8, "Transferência para WhatsApp"),
+}
+
+
+def mapear_encerramento_callix(valor: Any) -> tuple[int | None, str]:
+    """Mapeia ``hangup_cause`` (inteiro ou string) para ``(codigo, descricao)``."""
+    if valor is None or valor == "":
+        return None, "Desconhecido"
+    if isinstance(valor, int) and not isinstance(valor, bool):
+        return valor, MAPA_ENCERRAMENTO_CALLIX.get(valor, f"Código {valor}")
+    texto = str(valor).strip()
+    if texto.isdigit():
+        codigo = parse_int_seguro(texto, default=0)
+        return codigo, MAPA_ENCERRAMENTO_CALLIX.get(codigo, f"Código {codigo}")
+    chave = texto.lower().replace("-", "_")
+    if chave in _MAPA_ENCERRAMENTO_STR_CALLIX:
+        return _MAPA_ENCERRAMENTO_STR_CALLIX[chave]
+    return None, texto or "Desconhecido"
 
 
 class LimpezaCallix:
@@ -108,6 +149,124 @@ class LimpezaCallix:
             }
             for uid, qtd in totais_por_user_id.items()
         ]
+
+    @staticmethod
+    def _normalizar_numero_telefone(valor: Any) -> str:
+        if valor is None:
+            return ""
+        bruto = str(valor).strip()
+        if not bruto:
+            return ""
+        prefixo = "+" if bruto.startswith("+") else ""
+        digitos = re.sub(r"\D+", "", bruto)
+        return f"{prefixo}{digitos}" if digitos else bruto
+
+    @staticmethod
+    def _parse_int_opcional(valor: Any) -> int | None:
+        if valor is None or valor == "":
+            return None
+        inteiro = parse_int_seguro(valor, default=-1)
+        return inteiro if inteiro >= 0 else None
+
+    @staticmethod
+    def _parse_datetime_iso(valor: Any) -> datetime | None:
+        if not valor:
+            return None
+        if isinstance(valor, datetime):
+            return valor
+        texto = str(valor).strip()
+        if not texto:
+            return None
+        try:
+            return datetime.fromisoformat(texto.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+
+    def limpar_info_chamadas(
+        self,
+        chamadas_json: dict[str, Any],
+        equipe: str,
+        data_ref: date,
+        tech: int = 0,
+    ) -> tuple[list[InfoChamadaRegistro], list[InfoChamadaRegistro]]:
+        """Higieniza chamadas com atendimento < 30s e separa ``has_audio=True`` e ``has_audio=False`` (mudas)."""
+        dados = (chamadas_json or {}).get("data") or []
+        incluidos = (chamadas_json or {}).get("included") or []
+
+        mapa_usuarios: dict[str, str] = {
+            str(u["id"]).strip(): ((u.get("attributes") or {}).get("name") or "Desconhecido").strip()
+            or "Desconhecido"
+            for u in incluidos
+            if isinstance(u, dict)
+            and u.get("type") == "users"
+            and u.get("id") is not None
+            and str(u["id"]).strip()
+        }
+
+        equipe_strip = (equipe or "").strip()
+        equipe_limpa = equipe_strip.removesuffix("contech").strip() or equipe_strip
+
+        com_audio: list[InfoChamadaRegistro] = []
+        mudas: list[InfoChamadaRegistro] = []
+        vistos: set[str] = set()
+        for item in dados:
+            if not isinstance(item, dict):
+                continue
+            chamada_id = str(item.get("id") or "").strip()
+            if not chamada_id or chamada_id in vistos:
+                continue
+            vistos.add(chamada_id)
+
+            attrs = item.get("attributes") or {}
+            duracao_atendimento = self._parse_int_opcional(
+                attrs.get("service_duration")
+                if attrs.get("service_duration") is not None
+                else attrs.get("service-duration")
+            )
+            if duracao_atendimento is None or duracao_atendimento >= 30:
+                continue
+
+            rels = item.get("relationships") or {}
+            agent_data = (rels.get("agent") or {}).get("data") or {}
+            agent_id = str(agent_data.get("id") or "").strip() if isinstance(agent_data, dict) else ""
+            operador = mapa_usuarios.get(agent_id, "Desconhecido")
+
+            encerramento_bruto = attrs.get("hangup_cause")
+            if encerramento_bruto is None:
+                encerramento_bruto = attrs.get("exit-cause")
+            enc_codigo, enc_descricao = mapear_encerramento_callix(encerramento_bruto)
+
+            iniciada_em = self._parse_datetime_iso(attrs.get("started_at") or attrs.get("start-stamp"))
+            data_chamada = iniciada_em.date() if iniciada_em is not None else data_ref
+
+            duracao_total = self._parse_int_opcional(attrs.get("duration"))
+            numero = self._normalizar_numero_telefone(
+                attrs.get("destination_phone") or attrs.get("destination")
+            )
+            has_audio = bool(attrs.get("has_audio"))
+            audio_link = attrs.get("audio_link")
+
+            registro = InfoChamadaRegistro(
+                discador="callix",
+                tech=tech,
+                equipe=equipe_limpa,
+                chamada_id=chamada_id,
+                data=data_chamada,
+                iniciada_em=iniciada_em,
+                operador=operador,
+                numero=numero,
+                duracao_total=duracao_total,
+                duracao_atendimento=duracao_atendimento,
+                encerramento_codigo=enc_codigo,
+                encerramento_descricao=enc_descricao,
+                audio_link=audio_link,
+            )
+            if has_audio:
+                com_audio.append(registro)
+            else:
+                mudas.append(registro)
+
+        return com_audio, mudas
 
     def empacotar_cliente(
         self,

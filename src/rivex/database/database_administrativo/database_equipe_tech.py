@@ -32,7 +32,8 @@ FROM core.chamadas_cliente c
 LEFT JOIN core.equipe_tech et
     ON et.discador = c.discador AND et.equipe = btrim(c.equipe)
 LEFT JOIN core.clientes_cadastrados cc
-    ON cc.tech = COALESCE(et.tech, NULLIF(c.tech, 0));
+    ON cc.tech = COALESCE(et.tech, NULLIF(c.tech, 0))
+WHERE COALESCE(c.chamadas, 0) > 0;
 """
 
 QUERY_VIEW_RESUMO_AGENTES = """

@@ -9,9 +9,11 @@ from src.rivex.data_processing.Callix.limpeza_callix import LimpezaCallix
 from src.rivex.database.config_database import conexao_rivex
 from src.rivex.database.database_callix.database_callix import DatabaseCallix
 from src.rivex.database.database_callix.database_callix_clientes import DatabaseClientesCallix
+from src.rivex.database.database_raw.raw_data import raw_json_callix
 from src.rivex.domain.registros import ResultadoExtracao, ResumoExecucao
 from src.rivex.environments.discadores.Callix.callix import (
     CallixCentralClient,
+    CallixChamadasCollector,
     CallixClienteCollector,
 )
 from src.rivex.utils.infra_utils.date_config import DateConfig
@@ -63,9 +65,29 @@ class PipelineCallix:
         try:
             alvo = cliente_info.get("url") or cliente_info["cliente"]
             dados_brutos = coletor.coletar_cliente(alvo, cliente_info["token"])
+
+            chamadas_detalhadas: dict[str, Any] | None = None
+            try:
+                coletor_chamadas = CallixChamadasCollector(
+                    data=data_str,
+                    session=coletor.session,
+                    retry_429_wait=self.retry_429_wait,
+                    retry_429_max=self.retry_429_max,
+                )
+                chamadas_detalhadas = coletor_chamadas.coletar_chamadas(
+                    alvo, cliente_info["token"]
+                )
+            except Exception as erro_chamadas:
+                self.log.aviso(
+                    "Falha isolada na coleta de chamadas detalhadas Callix; resumo/operadores preservados",
+                    cliente=cliente_info["cliente"],
+                    erro=str(erro_chamadas),
+                )
+
             return {
                 "cliente_info": cliente_info,
                 "dados_brutos": dados_brutos,
+                "chamadas_detalhadas": chamadas_detalhadas,
                 "erro": None,
             }
         except Exception as erro:
@@ -161,6 +183,7 @@ class PipelineCallix:
         persistidos = 0
         with conexao_rivex(db_settings) as conn:
             db_callix = DatabaseCallix(conexao_compartilhada=conn)
+            db_raw_callix = raw_json_callix(conexao_compartilhada=conn)
             for item in resultados:
                 info = item["cliente_info"]
                 equipe = info["cliente"]
@@ -180,6 +203,37 @@ class PipelineCallix:
                 except Exception as erro:
                     falhas.append(f"{equipe}: {erro}")
                     self.log.erro("Erro ao limpar/persistir cliente Callix", erro=erro, cliente=equipe)
+
+                chamadas_brutas = item.get("chamadas_detalhadas")
+                if chamadas_brutas is not None:
+                    try:
+                        db_raw_callix.enviar_json_callix(
+                            equipe=equipe,
+                            payload=chamadas_brutas,
+                            endpoint="campaign_completed_calls",
+                            status_code=200,
+                            data_coleta=self.data_selecionada,
+                        )
+                        chamadas_com_audio, chamadas_mudas = self.limpeza.limpar_info_chamadas(
+                            chamadas_json=chamadas_brutas,
+                            equipe=equipe,
+                            data_ref=self.data_selecionada,
+                            tech=int(info.get("id") or 0),
+                        )
+                        qtd_salvas = db_callix.salvar_info_chamadas(chamadas_com_audio)
+                        qtd_mudas = db_callix.salvar_chamadas_mudas(chamadas_mudas)
+                        self.log.etapa(
+                            "Chamadas (< 30s) persistidas em raw, core.info_chamadas e core.chamadas_mudas",
+                            cliente=equipe,
+                            total_chamadas=qtd_salvas,
+                            total_mudas=qtd_mudas,
+                        )
+                    except Exception as erro_info:
+                        self.log.aviso(
+                            "Falha isolada ao persistir info_chamadas Callix",
+                            cliente=equipe,
+                            erro=str(erro_info),
+                        )
 
         resumo = ResumoExecucao(
             pipeline=self.nome,

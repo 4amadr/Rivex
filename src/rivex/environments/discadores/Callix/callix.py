@@ -9,6 +9,7 @@ from src.rivex.config.settings import CredenciaisCallix
 from src.rivex.domain.exceptions import ErroConfiguracao
 from src.rivex.utils.callix_utils import (
     headers_callix,
+    payload_chamadas_completadas,
     payload_performance_operadores,
     payload_resumo_campanha,
     payload_sub_accounts,
@@ -49,6 +50,9 @@ class GerarUrlCallix:
 
     def url_user_performance_reports(self, cliente_ou_url: str) -> str:
         return f"{self.url_base_cliente(cliente_ou_url)}/api/v1/user_performance_reports"
+
+    def url_campaign_completed_calls(self, cliente_ou_url: str) -> str:
+        return f"{self.url_base_cliente(cliente_ou_url)}/api/v1/campaign_completed_calls"
 
 
 def _criar_http_callix(
@@ -255,3 +259,62 @@ class CallixClienteCollector:
             "resumo": resumo,
             "operadores": operadores,
         }
+
+
+class CallixChamadasCollector:
+    """Coleta chamadas completadas individuais (número, duração, encerramento, áudio e transcrição)."""
+
+    def __init__(
+        self,
+        data: str,
+        session: requests.Session | None = None,
+        retry_429_wait: float = 60.0,
+        retry_429_max: int = 5,
+    ) -> None:
+        self.data = data
+        self.session = session or requests.Session()
+        self.urls = GerarUrlCallix()
+        self.hr = _criar_http_callix(
+            session=self.session,
+            retry_429_wait=retry_429_wait,
+            retry_429_max=retry_429_max,
+        )
+        self.log = ExtractLogger("callix")
+        self.retry_429_wait = retry_429_wait
+        self.retry_429_max = retry_429_max
+
+    def coletar_chamadas(
+        self,
+        url_ou_cliente: str,
+        token: str,
+        max_paginas: int = 100,
+        limit: int = 2000,
+    ) -> dict[str, Any]:
+        """Pagina ``/api/v1/campaign_completed_calls`` retornando ``data`` e ``included`` consolidados."""
+        headers = headers_callix(token)
+        cliente_nome = self.urls.url_base_cliente(url_ou_cliente)
+        url = self.urls.url_campaign_completed_calls(url_ou_cliente)
+
+        dados: list[dict[str, Any]] = []
+        incluidos: list[dict[str, Any]] = []
+        offset = 0
+        paginas = 0
+
+        while paginas < max_paginas:
+            pagina = _get_json_validado(
+                http=self.hr,
+                url=url,
+                headers=headers,
+                params=payload_chamadas_completadas(self.data, limit=limit, offset=offset),
+                cliente=cliente_nome,
+            )
+            lote = pagina.get("data") or []
+            dados.extend(lote)
+            incluidos.extend(pagina.get("included") or [])
+            paginas += 1
+            proxima = (pagina.get("links") or {}).get("next")
+            if not proxima or not lote:
+                break
+            offset += len(lote)
+
+        return {"data": dados, "included": incluidos}

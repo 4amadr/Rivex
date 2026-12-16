@@ -815,3 +815,76 @@ LEFT JOIN agentes_agrupados a
     ON a.discador = c.discador
    AND a.tech = c.tech
    AND a.data = c.data;
+
+-- 3.7 Chamadas individuais (< 30s atendimento, Silver) + Chamadas mudas + Trusted (> 4s)
+CREATE TABLE IF NOT EXISTS core.info_chamadas (
+    discador TEXT NOT NULL,
+    tech INTEGER NOT NULL DEFAULT 0,
+    equipe TEXT NOT NULL,
+    chamada_id TEXT NOT NULL,
+    data DATE NOT NULL,
+    iniciada_em TIMESTAMPTZ,
+    operador TEXT NOT NULL DEFAULT 'Desconhecido',
+    numero TEXT NOT NULL DEFAULT '',
+    duracao_total INTEGER,
+    duracao_atendimento INTEGER,
+    encerramento_codigo INTEGER,
+    encerramento_descricao TEXT NOT NULL DEFAULT 'Desconhecido',
+    audio_link TEXT,
+    atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (discador, equipe, chamada_id)
+);
+CREATE INDEX IF NOT EXISTS idx_core_info_chamadas_data
+    ON core.info_chamadas (data);
+CREATE INDEX IF NOT EXISTS idx_core_info_chamadas_discador_tech_data
+    ON core.info_chamadas (discador, tech, data);
+
+CREATE TABLE IF NOT EXISTS core.chamadas_mudas (
+    discador TEXT NOT NULL,
+    tech INTEGER NOT NULL DEFAULT 0,
+    equipe TEXT NOT NULL,
+    chamada_id TEXT NOT NULL,
+    data DATE NOT NULL,
+    iniciada_em TIMESTAMPTZ,
+    operador TEXT NOT NULL DEFAULT 'Desconhecido',
+    numero TEXT NOT NULL DEFAULT '',
+    duracao_total INTEGER,
+    duracao_atendimento INTEGER,
+    encerramento_codigo INTEGER,
+    encerramento_descricao TEXT NOT NULL DEFAULT 'Desconhecido',
+    audio_link TEXT,
+    atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (discador, equipe, chamada_id)
+);
+CREATE INDEX IF NOT EXISTS idx_core_chamadas_mudas_data
+    ON core.chamadas_mudas (data);
+CREATE INDEX IF NOT EXISTS idx_core_chamadas_mudas_discador_tech_data
+    ON core.chamadas_mudas (discador, tech, data);
+
+DROP VIEW IF EXISTS resumo.vw_improdutividade CASCADE;
+DROP VIEW IF EXISTS resumo.vw_info_chamadas_trusted CASCADE;
+ALTER TABLE core.info_chamadas DROP COLUMN IF EXISTS texto_chamada, DROP COLUMN IF EXISTS has_audio;
+
+CREATE OR REPLACE VIEW resumo.vw_info_chamadas_trusted AS
+SELECT
+    ic.discador,
+    COALESCE(et.tech, NULLIF(ic.tech, 0), 0) AS tech,
+    COALESCE(cc.cliente_nome, btrim(ic.equipe)) AS cliente_nome,
+    ic.equipe,
+    ic.chamada_id,
+    ic.data,
+    ic.iniciada_em,
+    ic.operador,
+    ic.numero,
+    ic.duracao_total,
+    ic.duracao_atendimento,
+    ic.encerramento_codigo,
+    ic.encerramento_descricao,
+    ic.audio_link,
+    ic.atualizado_em
+FROM core.info_chamadas ic
+LEFT JOIN core.equipe_tech et
+    ON et.discador = ic.discador AND et.equipe = btrim(ic.equipe)
+LEFT JOIN core.clientes_cadastrados cc
+    ON cc.tech = COALESCE(et.tech, NULLIF(ic.tech, 0))
+WHERE ic.duracao_atendimento > 4;

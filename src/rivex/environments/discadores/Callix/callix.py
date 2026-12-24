@@ -7,8 +7,10 @@ import requests
 
 from src.rivex.config.settings import CredenciaisCallix
 from src.rivex.domain.exceptions import ErroConfiguracao
+from src.rivex.domain.registros import HORA_FIM_FUNCIONAMENTO, HORA_INICIO_FUNCIONAMENTO
 from src.rivex.utils.callix_utils import (
     headers_callix,
+    payload_chamadas_campanha_janela,
     payload_chamadas_completadas,
     payload_performance_operadores,
     payload_resumo_campanha,
@@ -54,6 +56,8 @@ class GerarUrlCallix:
     def url_campaign_completed_calls(self, cliente_ou_url: str) -> str:
         return f"{self.url_base_cliente(cliente_ou_url)}/api/v1/campaign_completed_calls"
 
+    def url_campaign_missed_calls(self, cliente_ou_url: str) -> str:
+        return f"{self.url_base_cliente(cliente_ou_url)}/api/v1/campaign_missed_calls"
 
 def _criar_http_callix(
     session: requests.Session,
@@ -258,6 +262,82 @@ class CallixClienteCollector:
         return {
             "resumo": resumo,
             "operadores": operadores,
+        }
+
+    def _paginar_chamadas_campanha(
+        self,
+        url: str,
+        headers: dict[str, str],
+        cliente_nome: str,
+        hora_inicio: int = HORA_INICIO_FUNCIONAMENTO,
+        hora_fim: int = HORA_FIM_FUNCIONAMENTO,
+        max_paginas: int = 100,
+    ) -> dict[str, Any]:
+        dados: list[dict[str, Any]] = []
+        offset = 0
+        limit = 2000
+        paginas = 0
+
+        while paginas < max_paginas:
+            pagina = _get_json_validado(
+                http=self.hr,
+                url=url,
+                headers=headers,
+                params=payload_chamadas_campanha_janela(
+                    self.data,
+                    hora_inicio=hora_inicio,
+                    hora_fim=hora_fim,
+                    limit=limit,
+                    offset=offset,
+                ),
+                cliente=cliente_nome,
+            )
+            lote = pagina.get("data") or []
+            dados.extend(lote)
+            paginas += 1
+            proxima = (pagina.get("links") or {}).get("next")
+            if not proxima or not lote:
+                break
+            offset += len(lote)
+
+        return {"data": dados}
+
+    def coletar_chamadas_por_hora(
+        self,
+        url_ou_cliente: str,
+        token: str,
+        resumo: dict[str, Any] | None = None,
+        hora_inicio: int = HORA_INICIO_FUNCIONAMENTO,
+        hora_fim: int = HORA_FIM_FUNCIONAMENTO,
+    ) -> dict[str, Any]:
+        """Coleta chamadas completadas e perdidas na janela horária (09h–17h BRT)."""
+        if resumo is not None:
+            total_dia = sum(
+                int((item.get("attributes") or {}).get("outgoing_count") or 0)
+                for item in (resumo.get("data") or [])
+            )
+            if total_dia <= 0:
+                return {"chamadas_completadas": {"data": []}, "chamadas_perdidas": {"data": []}}
+
+        headers = headers_callix(token)
+        cliente_nome = self.urls.url_base_cliente(url_ou_cliente)
+        chamadas_completadas = self._paginar_chamadas_campanha(
+            url=self.urls.url_campaign_completed_calls(url_ou_cliente),
+            headers=headers,
+            cliente_nome=cliente_nome,
+            hora_inicio=hora_inicio,
+            hora_fim=hora_fim,
+        )
+        chamadas_perdidas = self._paginar_chamadas_campanha(
+            url=self.urls.url_campaign_missed_calls(url_ou_cliente),
+            headers=headers,
+            cliente_nome=cliente_nome,
+            hora_inicio=hora_inicio,
+            hora_fim=hora_fim,
+        )
+        return {
+            "chamadas_completadas": chamadas_completadas,
+            "chamadas_perdidas": chamadas_perdidas,
         }
 
 

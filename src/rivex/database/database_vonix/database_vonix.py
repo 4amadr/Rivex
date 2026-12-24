@@ -3,8 +3,12 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from src.rivex.config.settings import DatabaseSettings
-from src.rivex.database.config_database import ConexaoDatabaseRivex, DatabaseBase
-from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
+from src.rivex.database.config_database import (
+    QUERY_CRIAR_TABELA_CHAMADAS_HORA,
+    ConexaoDatabaseRivex,
+    DatabaseBase,
+)
+from src.rivex.domain.registros import ChamadaHoraRegistro, ClienteRegistro, OperadorRegistro
 
 
 class DatabaseVonix:
@@ -107,6 +111,7 @@ class DatabaseVonix:
             self.query_criar_tabela_agentes,
             migracoes=[
                 self.query_criar_tabela_chamadas_agentes,
+                QUERY_CRIAR_TABELA_CHAMADAS_HORA,
             ],
         )
 
@@ -115,6 +120,7 @@ class DatabaseVonix:
         dados_chamadas: ClienteRegistro,
         agentes: list[dict[str, Any]] | list[OperadorRegistro],
         chamadas_agentes: list[dict[str, Any]] | list[OperadorRegistro] | None = None,
+        chamadas_hora: list[ChamadaHoraRegistro] | None = None,
     ) -> None:
         cliente_dict = dados_chamadas.model_dump()
         tech_trello = self.db.resolver_tech_trello(
@@ -176,6 +182,12 @@ class DatabaseVonix:
                 self.db.cursor.executemany(self.query_agentes, agentes_dicts)
             if chamadas_agentes_dicts:
                 self.db.cursor.executemany(self.query_chamadas_agentes, chamadas_agentes_dicts)
+            if chamadas_hora:
+                self.db.enviar_chamadas_hora(
+                    chamadas_hora,
+                    tech_fallback=tech_trello,
+                    commit=False,
+                )
             self.db.conexao.commit()
             self.db.load_log.registrar_envio_db(
                 "enviar_dados",
@@ -188,6 +200,3 @@ class DatabaseVonix:
                 "enviar_dados", erro, cliente=dados_chamadas.cliente
             )
             raise
-
-    def fechar_db_vonix(self) -> None:
-        self.db.fechar_db()

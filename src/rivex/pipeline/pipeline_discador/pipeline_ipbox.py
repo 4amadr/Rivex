@@ -57,6 +57,7 @@ class PipelineIpbox:
         html_por_equipe: dict[str, dict[str, str]] = {}
         configs_por_equipe: dict[str, DadosConfigFila] = {}
         ta1_por_equipe: dict[str, dict[str, Any]] = {}
+        ta1_horas_por_equipe: dict[str, dict[int, dict[str, Any]]] = {}
         equipes_validas: list[str] = []
         filas_api_json: dict[str, Any] = {}
         pa1_json: dict[str, Any] = {}
@@ -96,7 +97,22 @@ class PipelineIpbox:
                 configs_por_equipe[equipe] = config_fila
 
                 try:
-                    ta1_por_equipe[equipe] = coleta_api.coletar_chamadas(config_fila.operacao)
+                    ta1_dia = coleta_api.coletar_chamadas(config_fila.operacao)
+                    ta1_por_equipe[equipe] = ta1_dia
+                    total_dia = self.limpeza.extrair_chamadas_json(ta1_dia)["totais"]
+                    if total_dia > 0 and hasattr(coleta_api, "coletar_chamadas_por_hora"):
+                        try:
+                            ta1_horas_por_equipe[equipe] = coleta_api.coletar_chamadas_por_hora(
+                                config_fila.operacao
+                            )
+                        except Exception as erro_hora:
+                            self.log.aviso(
+                                "Falha ao coletar getTA1 por hora no IPBox; seguindo com consolidado diário",
+                                erro=str(erro_hora),
+                                cliente=equipe,
+                            )
+                    else:
+                        ta1_horas_por_equipe[equipe] = {}
                     equipes_validas.append(equipe)
                 except Exception as erro:
                     falhas.append(f"{equipe}: erro API getTA1 ({erro})")
@@ -111,6 +127,7 @@ class PipelineIpbox:
                 "html_por_equipe": html_por_equipe,
                 "configs_por_equipe": configs_por_equipe,
                 "ta1_por_equipe": ta1_por_equipe,
+                "ta1_horas_por_equipe": ta1_horas_por_equipe,
                 "equipes_validas": equipes_validas,
                 "filas_api_json": filas_api_json,
                 "pa1_json": pa1_json,
@@ -133,6 +150,7 @@ class PipelineIpbox:
         html_por_equipe: dict[str, dict[str, str]] = dados["html_por_equipe"]
         configs_por_equipe: dict[str, DadosConfigFila] = dados["configs_por_equipe"]
         ta1_por_equipe: dict[str, dict[str, Any]] = dados["ta1_por_equipe"]
+        ta1_horas_por_equipe: dict[str, dict[int, dict[str, Any]]] = dados.get("ta1_horas_por_equipe") or {}
         equipes_validas: list[str] = dados["equipes_validas"]
         filas_api_json: dict[str, Any] = dados["filas_api_json"]
         pa1_json: dict[str, Any] = dados["pa1_json"]
@@ -179,7 +197,15 @@ class PipelineIpbox:
                     )
                     self.transform_log.registrar_limpeza_chamadas(dados_cliente)
                     self.transform_log.registrar_limpeza_agente([a.model_dump() for a in agentes])
-                    db_ipbox.db_ipbox(dados_cliente, agentes)
+                    chamadas_hora = (
+                        self.limpeza.extrair_chamadas_por_hora_json(
+                            ta1_horas_por_equipe.get(equipe),
+                            cliente_reg=dados_cliente,
+                        )
+                        if equipe in ta1_horas_por_equipe
+                        else []
+                    )
+                    db_ipbox.db_ipbox(dados_cliente, agentes, chamadas_hora=chamadas_hora)
                     persistidos += 1
                 except Exception as erro:
                     falhas.append(f"{equipe}: {erro}")

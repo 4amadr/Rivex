@@ -13,6 +13,7 @@ from src.rivex.database.database_vonix.database_vonix import DatabaseVonix
 from src.rivex.database.database_vonix.database_vonix_clientes import DatabaseClientesVonix
 from src.rivex.domain.exceptions import ErroAutenticacao, ErroValidacaoResposta
 from src.rivex.domain.registros import (
+    ChamadaHoraRegistro,
     ClienteRegistro,
     OperadorRegistro,
     ResultadoExtracao,
@@ -49,7 +50,27 @@ class PipelineVonix:
         return self.config_vonix.fluxo_fila()
 
     def coletar(self, equipe: str, data_ref: date | None = None) -> dict[str, Any]:
-        return self.get_dados.get_dados(equipe, data_ref=data_ref)
+        dados = self.get_dados.get_dados(equipe, data_ref=data_ref)
+        if hasattr(self.get_dados, "get_chamadas_por_hora"):
+            try:
+                totais_dia = self.limpeza.extrair_chamadas_automaticas(
+                    dados.get("calls"),
+                    data_ref=data_ref,
+                ).get("totais", 0)
+            except Exception:
+                totais_dia = 0
+            if totais_dia > 0:
+                try:
+                    self.get_dados._aguardar(self.get_dados.pausa_requisicoes)
+                    dados["calls_hourly_csv"] = self.get_dados.get_chamadas_por_hora(
+                        equipe,
+                        data_ref=data_ref,
+                    )
+                except Exception:
+                    dados["calls_hourly_csv"] = None
+            else:
+                dados["calls_hourly_csv"] = ""
+        return dados
 
     def carregar_raw(
         self,
@@ -159,6 +180,7 @@ class PipelineVonix:
 
             silver: dict[str, tuple[ClienteRegistro, list[OperadorRegistro]]] = {}
             chamadas_agentes_por_equipe: dict[str, list[OperadorRegistro]] = {}
+            chamadas_hora_por_equipe: dict[str, list[ChamadaHoraRegistro]] = {}
             equipes_validas: dict[str, dict[str, Any]] = {}
 
             for equipe, dados_raw in resultados.items():
@@ -191,6 +213,11 @@ class PipelineVonix:
 
                 silver[equipe] = silver_item
                 chamadas_agentes_por_equipe[equipe] = chamadas_agentes
+                if "calls_hourly_csv" in dados_raw and dados_raw.get("calls_hourly_csv") is not None:
+                    chamadas_hora_por_equipe[equipe] = self.limpeza.gerar_silver_chamadas_por_hora(
+                        calls_hourly_csv=dados_raw.get("calls_hourly_csv"),
+                        cliente_reg=silver_item[0],
+                    )
                 equipes_validas[equipe] = dados_raw
 
             if persistir_raw and equipes_validas:
@@ -223,6 +250,7 @@ class PipelineVonix:
                         cliente_reg,
                         operadores_reg,
                         chamadas_agentes=chamadas_agentes_por_equipe.get(equipe, []),
+                        chamadas_hora=chamadas_hora_por_equipe.get(equipe, []),
                     )
                     persistidos += 1
                 except Exception as erro:

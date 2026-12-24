@@ -9,7 +9,13 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
-from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
+from src.rivex.domain.registros import (
+    HORA_FIM_FUNCIONAMENTO,
+    HORA_INICIO_FUNCIONAMENTO,
+    ChamadaHoraRegistro,
+    ClienteRegistro,
+    OperadorRegistro,
+)
 from src.rivex.utils.beautiful_soup_utils.beautiful_soup_utils import (
     extrair_opcao_selecionada_html,
     parsear_html,
@@ -140,6 +146,35 @@ class LimpezaIpbox:
             "recusadas": ocupado + sem_resposta + desconhecido,
             "abandonadas": _qtd("CONGESTIONADO"),
         }
+
+    def extrair_chamadas_por_hora_json(
+        self,
+        chamadas_por_hora_json: dict[int, dict[str, Any]] | None,
+        cliente_reg: ClienteRegistro,
+        hora_inicio: int = HORA_INICIO_FUNCIONAMENTO,
+        hora_fim: int = HORA_FIM_FUNCIONAMENTO,
+    ) -> list[ChamadaHoraRegistro]:
+        """Converte o mapa ``{hora: json_getTA1}`` em registros horários canônicos (09h–17h)."""
+        mapa = chamadas_por_hora_json or {}
+        registros: list[ChamadaHoraRegistro] = []
+        for hora in range(hora_inicio, hora_fim):
+            metricas = self.extrair_chamadas_json(mapa.get(hora))
+            registros.append(
+                ChamadaHoraRegistro(
+                    id=cliente_reg.id,
+                    discador="IPBox",
+                    tech=cliente_reg.tech,
+                    cliente=cliente_reg.cliente,
+                    data=cliente_reg.data,
+                    hora=hora,
+                    chamadas=metricas["totais"],
+                    aceitas=metricas["aceitas"],
+                    recusadas=metricas["recusadas"],
+                    abandonadas=metricas["abandonadas"],
+                    rota_cliente=cliente_reg.rota_cliente,
+                )
+            )
+        return registros
 
     def extrair_agentes_json(
         self,

@@ -3,8 +3,12 @@ from __future__ import annotations
 from typing import Optional
 
 from src.rivex.config.settings import DatabaseSettings
-from src.rivex.database.config_database import ConexaoDatabaseRivex, DatabaseBase
-from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
+from src.rivex.database.config_database import (
+    QUERY_CRIAR_TABELA_CHAMADAS_HORA,
+    ConexaoDatabaseRivex,
+    DatabaseBase,
+)
+from src.rivex.domain.registros import ChamadaHoraRegistro, ClienteRegistro, OperadorRegistro
 
 
 class DatabaseIpbox:
@@ -80,10 +84,15 @@ class DatabaseIpbox:
         self.db.criar_tabelas(
             query_tabela_chamadas=self.query_criar_tabela_chamadas,
             query_tabela_agentes=self.query_criar_tabela_agentes,
+            migracoes=[QUERY_CRIAR_TABELA_CHAMADAS_HORA],
         )
 
-    def db_ipbox(self, dados_chamadas: ClienteRegistro, agentes: list[OperadorRegistro]) -> None:
+    def db_ipbox(
+        self,
+        dados_chamadas: ClienteRegistro,
+        agentes: list[OperadorRegistro],
+        chamadas_hora: list[ChamadaHoraRegistro] | None = None,
+    ) -> None:
         self.db.enviar_dados(dados_chamadas, agentes)
-
-    def fechar_db_ipbox(self) -> None:
-        self.db.fechar_db()
+        if chamadas_hora:
+            self.db.enviar_chamadas_hora(chamadas_hora, tech_fallback=dados_chamadas.tech)

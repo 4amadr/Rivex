@@ -4,9 +4,19 @@ import re
 from datetime import date, datetime
 from typing import Any
 
-from src.rivex.domain.registros import ClienteRegistro, InfoChamadaRegistro, OperadorRegistro
+from src.rivex.domain.registros import (
+    HORA_FIM_FUNCIONAMENTO,
+    HORA_INICIO_FUNCIONAMENTO,
+    ChamadaHoraRegistro,
+    ClienteRegistro,
+    InfoChamadaRegistro,
+    OperadorRegistro,
+)
+from src.rivex.utils.callix_utils.headers_payloads import FUSO_HORARIO_BRT
 from src.rivex.utils.infra_utils.parsers import parse_int_seguro
 from src.rivex.utils.logging_config import TransformLogger
+
+FAILURE_CAUSE_ABANDONADA_CALLIX = 9
 
 
 MAPA_ENCERRAMENTO_CALLIX: dict[int, str] = {
@@ -344,3 +354,69 @@ class LimpezaCallix:
                 dados_brutos.get("operadores_contratados"), default=0
             ),
         )
+
+    @staticmethod
+    def _extrair_hora_local(started_at: Any) -> int | None:
+        bruto = str(started_at or "").strip()
+        if not bruto:
+            return None
+        try:
+            iso = bruto[:-1] + "+00:00" if bruto.endswith("Z") else bruto
+            dt = datetime.fromisoformat(iso)
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(FUSO_HORARIO_BRT)
+            return dt.hour
+        except ValueError:
+            return None
+
+    def limpar_chamadas_por_hora(
+        self,
+        chamadas_completadas: dict[str, Any] | None,
+        chamadas_perdidas: dict[str, Any] | None,
+        cliente_reg: ClienteRegistro,
+        hora_inicio: int = HORA_INICIO_FUNCIONAMENTO,
+        hora_fim: int = HORA_FIM_FUNCIONAMENTO,
+    ) -> list[ChamadaHoraRegistro]:
+        """Agrega chamadas completadas e perdidas por faixa horária (09h–17h BRT)."""
+        buckets: dict[int, dict[str, int]] = {
+            h: {"aceitas": 0, "recusadas": 0, "abandonadas": 0}
+            for h in range(hora_inicio, hora_fim)
+        }
+
+        for item in (chamadas_completadas or {}).get("data") or []:
+            attrs = item.get("attributes") or {}
+            hora = self._extrair_hora_local(attrs.get("started_at"))
+            if hora is not None and hora in buckets:
+                buckets[hora]["aceitas"] += 1
+
+        for item in (chamadas_perdidas or {}).get("data") or []:
+            attrs = item.get("attributes") or {}
+            hora = self._extrair_hora_local(attrs.get("started_at"))
+            if hora is None or hora not in buckets:
+                continue
+            causa = parse_int_seguro(attrs.get("failure_cause"), default=-1)
+            if causa == FAILURE_CAUSE_ABANDONADA_CALLIX:
+                buckets[hora]["abandonadas"] += 1
+            else:
+                buckets[hora]["recusadas"] += 1
+
+        registros: list[ChamadaHoraRegistro] = []
+        for hora in range(hora_inicio, hora_fim):
+            b = buckets[hora]
+            total = b["aceitas"] + b["recusadas"] + b["abandonadas"]
+            registros.append(
+                ChamadaHoraRegistro(
+                    id=cliente_reg.id,
+                    discador="Callix",
+                    tech=cliente_reg.tech,
+                    cliente=cliente_reg.cliente,
+                    data=cliente_reg.data,
+                    hora=hora,
+                    chamadas=total,
+                    aceitas=b["aceitas"],
+                    recusadas=b["recusadas"],
+                    abandonadas=b["abandonadas"],
+                    rota_cliente=cliente_reg.rota_cliente,
+                )
+            )
+        return registros

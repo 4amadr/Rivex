@@ -3,8 +3,17 @@ from __future__ import annotations
 from typing import Optional
 
 from src.rivex.config.settings import DatabaseSettings
-from src.rivex.database.config_database import ConexaoDatabaseRivex, DatabaseBase
-from src.rivex.domain.registros import ClienteRegistro, InfoChamadaRegistro, OperadorRegistro
+from src.rivex.database.config_database import (
+    QUERY_CRIAR_TABELA_CHAMADAS_HORA,
+    ConexaoDatabaseRivex,
+    DatabaseBase,
+)
+from src.rivex.domain.registros import (
+    ChamadaHoraRegistro,
+    ClienteRegistro,
+    InfoChamadaRegistro,
+    OperadorRegistro,
+)
 
 
 class DatabaseCallix:
@@ -203,6 +212,7 @@ class DatabaseCallix:
         self.db.criar_tabelas(
             query_tabela_chamadas=self.query_criar_tabela_chamadas,
             query_tabela_agentes=self.query_criar_tabela_agentes,
+            migracoes=[QUERY_CRIAR_TABELA_CHAMADAS_HORA],
         )
         self._garantir_estrutura_info_chamadas()
 
@@ -223,7 +233,12 @@ class DatabaseCallix:
             self.db.conexao.rollback()
             raise
 
-    def db_callix(self, dados_chamadas: ClienteRegistro, agentes: list[OperadorRegistro]) -> None:
+    def db_callix(
+        self,
+        dados_chamadas: ClienteRegistro,
+        agentes: list[OperadorRegistro],
+        chamadas_hora: list[ChamadaHoraRegistro] | None = None,
+    ) -> None:
         tem_operador_real = any(a.nome_operador != "sem agente" for a in agentes)
         cliente_dict = dados_chamadas.model_dump()
         tech_resolvida = self.db.resolver_tech_trello(
@@ -251,6 +266,12 @@ class DatabaseCallix:
                 )
             if agentes_dicts:
                 self.db.cursor.executemany(self.query_agentes, agentes_dicts)
+            if chamadas_hora:
+                self.db.enviar_chamadas_hora(
+                    chamadas_hora,
+                    tech_fallback=tech_resolvida,
+                    commit=False,
+                )
             self.db.conexao.commit()
             self.db.load_log.registrar_envio_db(
                 "enviar_dados",

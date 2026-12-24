@@ -5,11 +5,18 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
-from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
+from src.rivex.domain.registros import (
+    HORA_FIM_FUNCIONAMENTO,
+    HORA_INICIO_FUNCIONAMENTO,
+    ChamadaHoraRegistro,
+    ClienteRegistro,
+    OperadorRegistro,
+)
 from src.rivex.utils.beautiful_soup_utils.beautiful_soup_utils import (
     extrair_chamadas_automaticas_html,
     extrair_chamadas_operadores_csv,
     extrair_chamadas_operadores_html,
+    extrair_chamadas_por_hora_csv,
     extrair_filas_html,
     extrair_opcao_selecionada_html,
     extrair_operadores_ativos_html,
@@ -230,3 +237,33 @@ class LimpezaVonix:
             cliente_id=dados_brutos.get("cliente_id"),
             data_ref=data_ref,
         )
+
+    def gerar_silver_chamadas_por_hora(
+        self,
+        calls_hourly_csv: Any,
+        cliente_reg: ClienteRegistro,
+        hora_inicio: int = HORA_INICIO_FUNCIONAMENTO,
+        hora_fim: int = HORA_FIM_FUNCIONAMENTO,
+    ) -> list[ChamadaHoraRegistro]:
+        """Gera registros horários (09h–17h) a partir do CSV filtrado de ``/calls?to_csv=1``."""
+        buckets = extrair_chamadas_por_hora_csv(
+            calls_hourly_csv,
+            hora_inicio=hora_inicio,
+            hora_fim=hora_fim,
+        )
+        return [
+            ChamadaHoraRegistro(
+                id=cliente_reg.id,
+                discador="Vonix",
+                tech=cliente_reg.tech,
+                cliente=cliente_reg.cliente,
+                data=cliente_reg.data,
+                hora=hora,
+                chamadas=buckets[hora]["totais"],
+                aceitas=buckets[hora]["aceitas"],
+                recusadas=buckets[hora]["recusadas"],
+                abandonadas=buckets[hora]["abandonadas"],
+                rota_cliente=cliente_reg.rota_cliente,
+            )
+            for hora in range(hora_inicio, hora_fim)
+        ]

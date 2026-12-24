@@ -9,6 +9,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from src.rivex.domain.exceptions import ErroAutenticacao
+from src.rivex.domain.registros import HORA_FIM_FUNCIONAMENTO, HORA_INICIO_FUNCIONAMENTO
 from src.rivex.environments.discadores.vonix.payloads_vonix import (
     headers,
     payload_de_login,
@@ -279,14 +280,16 @@ class GetDadosVonix:
         status_select: str = "",
         directions: tuple[str, ...] = ("AUTO",),
         to_csv: bool = False,
+        start_time: str = "00:00:00",
+        end_time: str = "23:59:59",
     ) -> list[tuple[str, str]]:
         data_br = data_ref.strftime("%d/%m/%Y")
         params: list[tuple[str, str]] = [
             ("interval[select]", "custom"),
             ("interval[start_date]", data_br),
-            ("interval[start_time]", "00:00:00"),
+            ("interval[start_time]", start_time),
             ("interval[end_date]", data_br),
-            ("interval[end_time]", "23:59:59"),
+            ("interval[end_time]", end_time),
             ("terminal", ""),
             ("agent", ""),
             ("queue[direction]", equipe or "ALL"),
@@ -388,6 +391,49 @@ class GetDadosVonix:
                 "application/octet-stream",
             ),
             contexto=f"url={url} equipe={equipe or 'ALL'} data={ref_data} to_csv=1",
+        )
+
+    def get_chamadas_por_hora(
+        self,
+        equipe: str | None = None,
+        data_ref: date | None = None,
+        hora_inicio: int = HORA_INICIO_FUNCIONAMENTO,
+        hora_fim: int = HORA_FIM_FUNCIONAMENTO,
+    ) -> requests.Response:
+        """Exporta CSV de chamadas automáticas filtradas na janela horária (09:00:00–17:59:59)."""
+        if not self.config_vonix._autenticado:
+            self.config_vonix.autenticar()
+        ref_data = data_ref or DateConfig.ontem()
+        url = self.url._url_get_chamadas()
+        start_time = f"{hora_inicio:02d}:00:00"
+        end_time = f"{hora_fim - 1:02d}:59:59"
+        params = self._montar_params_chamadas(
+            equipe=equipe,
+            data_ref=ref_data,
+            status_select="",
+            directions=("AUTO",),
+            to_csv=True,
+            start_time=start_time,
+            end_time=end_time,
+        )
+        resp = self.http_requisitions.req_get(
+            url=url,
+            headers=headers(),
+            payload=params,
+        )
+        _garantir_sessao_autenticada(
+            resp,
+            contexto=f"url={url} equipe={equipe or 'ALL'} data={ref_data} {start_time}-{end_time} to_csv=1",
+        )
+        return validar_resposta_http(
+            resp,
+            tipo_esperado=(
+                "text/csv",
+                "application/vnd.ms-excel",
+                "text/plain",
+                "application/octet-stream",
+            ),
+            contexto=f"url={url} equipe={equipe or 'ALL'} data={ref_data} {start_time}-{end_time} to_csv=1",
         )
 
     def get_dados(

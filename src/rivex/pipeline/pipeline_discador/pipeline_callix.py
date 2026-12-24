@@ -65,7 +65,6 @@ class PipelineCallix:
         try:
             alvo = cliente_info.get("url") or cliente_info["cliente"]
             dados_brutos = coletor.coletar_cliente(alvo, cliente_info["token"])
-
             chamadas_detalhadas: dict[str, Any] | None = None
             try:
                 coletor_chamadas = CallixChamadasCollector(
@@ -84,6 +83,20 @@ class PipelineCallix:
                     erro=str(erro_chamadas),
                 )
 
+            if hasattr(coletor, "coletar_chamadas_por_hora"):
+                try:
+                    dados_horarios = coletor.coletar_chamadas_por_hora(
+                        alvo,
+                        cliente_info["token"],
+                        resumo=dados_brutos.get("resumo"),
+                    )
+                    dados_brutos.update(dados_horarios)
+                except Exception as erro_hora:
+                    self.log.aviso(
+                        "Falha ao coletar chamadas horárias do Callix; seguindo com consolidado diário",
+                        erro=str(erro_hora),
+                        cliente=cliente_info["cliente"],
+                    )
             return {
                 "cliente_info": cliente_info,
                 "dados_brutos": dados_brutos,
@@ -197,7 +210,17 @@ class PipelineCallix:
                         },
                         data_ref=self.data_selecionada,
                     )
-                    db_callix.db_callix(cliente_reg, agentes_reg)
+                    chamadas_hora = (
+                        self.limpeza.limpar_chamadas_por_hora(
+                            chamadas_completadas=item["dados_brutos"].get("chamadas_completadas"),
+                            chamadas_perdidas=item["dados_brutos"].get("chamadas_perdidas"),
+                            cliente_reg=cliente_reg,
+                        )
+                        if "chamadas_completadas" in item["dados_brutos"]
+                        or "chamadas_perdidas" in item["dados_brutos"]
+                        else []
+                    )
+                    db_callix.db_callix(cliente_reg, agentes_reg, chamadas_hora=chamadas_hora)
                     persistidos += 1
                     self.log.etapa("Cliente processado e persistido", cliente=equipe)
                 except Exception as erro:

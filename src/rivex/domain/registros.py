@@ -7,6 +7,9 @@ from typing import Any, Literal, Optional, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+HORA_INICIO_FUNCIONAMENTO: int = 9
+HORA_FIM_FUNCIONAMENTO: int = 18  # exclusivo: faixas 09h..17h (09:00:00 até 17:59:59)
+
 
 def gerar_id_cliente() -> int:
     """Gera um ID numérico randômico de até 5 dígitos (10000 a 99999)."""
@@ -175,6 +178,49 @@ class InfoChamadaRegistro(BaseModel):
             return 0
         return int(valor)
 
+
+class ChamadaHoraRegistro(BaseModel):
+    """Contrato canônico de métricas horárias de um cliente/fila no discador."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int = Field(default=0, ge=0, le=999999)
+    discador: Literal["Callix", "IPBox", "Vonix"]
+    tech: int = Field(default=0, ge=0)
+    cliente: str = Field(..., min_length=1)
+    data: date
+    hora: int = Field(..., ge=0, le=23)
+    chamadas: int = Field(..., ge=0)
+    aceitas: int = Field(..., ge=0)
+    recusadas: int = Field(..., ge=0)
+    abandonadas: int = Field(..., ge=0)
+    taxa_completamento: float = Field(default=0.0, ge=0.0, le=100.0)
+    rota_cliente: Optional[str] = None
+
+    @field_validator("cliente", mode="before")
+    @classmethod
+    def _normalizar_cliente(cls, valor: Any) -> str:
+        if valor is None:
+            raise ValueError("Campo 'cliente' não pode ser nulo.")
+        texto = str(valor).strip()
+        if not texto:
+            raise ValueError("Campo 'cliente' não pode ser vazio.")
+        return texto
+
+    @field_validator("tech", mode="before")
+    @classmethod
+    def _normalizar_tech(cls, valor: Any) -> int:
+        if valor is None or valor == "":
+            return 0
+        return int(valor)
+
+    @model_validator(mode="after")
+    def _finalizar_campos(self) -> "ChamadaHoraRegistro":
+        if self.tech == 0 and self.discador == "Callix":
+            object.__setattr__(self, "tech", self.id)
+        taxa = round((self.aceitas / self.chamadas) * 100.0, 2) if self.chamadas > 0 else 0.0
+        object.__setattr__(self, "taxa_completamento", min(100.0, max(0.0, taxa)))
+        return self
 
 class ResumoExecucao(BaseModel):
     """Resumo estruturado da execução de uma pipeline."""

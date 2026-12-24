@@ -219,6 +219,60 @@ def extrair_chamadas_operadores_csv(conteudo: Any) -> list[dict[str, Any]]:
     ]
 
 
+def extrair_chamadas_por_hora_csv(
+    conteudo: Any,
+    hora_inicio: int = 9,
+    hora_fim: int = 18,
+) -> dict[int, dict[str, int]]:
+    """Agrega chamadas automáticas por faixa horária a partir do CSV de ``/calls?to_csv=1``."""
+    buckets: dict[int, dict[str, int]] = {
+        h: {"totais": 0, "aceitas": 0, "recusadas": 0, "abandonadas": 0}
+        for h in range(hora_inicio, hora_fim)
+    }
+    texto = conteudo.text if hasattr(conteudo, "text") else str(conteudo or "")
+    texto = texto.lstrip("\ufeff").strip()
+    if not texto:
+        return buckets
+
+    leitor = csv.DictReader(io.StringIO(texto), delimiter=";")
+    if not leitor.fieldnames:
+        return buckets
+
+    col_data = next(
+        (c for c in leitor.fieldnames if c and c.strip().lower() == "data"),
+        None,
+    )
+    col_status = next(
+        (c for c in leitor.fieldnames if c and c.strip().lower() == "status"),
+        None,
+    )
+    if col_data is None or col_status is None:
+        return buckets
+
+    for linha in leitor:
+        data_bruta = str(linha.get(col_data) or "").strip()
+        match_hora = re.search(r"\b(\d{1,2}):\d{2}(?::\d{2})?\b", data_bruta)
+        if not match_hora:
+            continue
+        hora = parse_int_seguro(match_hora.group(1), default=-1)
+        if hora not in buckets:
+            continue
+
+        status = str(linha.get(col_status) or "").strip().lower()
+        if not status:
+            continue
+
+        if status.startswith("completada"):
+            buckets[hora]["aceitas"] += 1
+        elif status.startswith("abandonada"):
+            buckets[hora]["abandonadas"] += 1
+        else:
+            buckets[hora]["recusadas"] += 1
+        buckets[hora]["totais"] += 1
+
+    return buckets
+
+
 def extrair_chamadas_operadores_html(
     soup: BeautifulSoup,
     data_ref: date | None = None,

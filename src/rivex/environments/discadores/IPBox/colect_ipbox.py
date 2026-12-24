@@ -7,12 +7,14 @@ import requests
 from bs4 import BeautifulSoup
 
 from src.rivex.domain.exceptions import ErroAutenticacao
+from src.rivex.domain.registros import HORA_FIM_FUNCIONAMENTO, HORA_INICIO_FUNCIONAMENTO
 from src.rivex.environments.discadores.IPBox.payloads_ipbox import (
     PAYLOAD_GET_FILAS,
     PAYLOAD_GET_USUARIOS,
     headers_api_ipbox,
     headers_ipbox,
     payload_api_chamadas,
+    payload_api_chamadas_hora,
     payload_api_periodo,
     payload_login_ipbox,
 )
@@ -160,6 +162,26 @@ class ColetaApiIpbox:
             resposta,
             contexto=f"url={url}, endpoint=getTA1, operacao={operacao}",
         )
+
+    def coletar_chamadas_por_hora(
+        self,
+        operacao: str,
+        hora_inicio: int = HORA_INICIO_FUNCIONAMENTO,
+        hora_fim: int = HORA_FIM_FUNCIONAMENTO,
+    ) -> dict[int, dict[str, Any]]:
+        """Coleta ``getTA1`` faixa a faixa na janela ``[hora_inicio, hora_fim)``."""
+        url = self.urls.api_get_ta1()
+        por_hora: dict[int, dict[str, Any]] = {}
+        for hora in range(hora_inicio, hora_fim):
+            resposta = self.auth.req_api(
+                url,
+                payload=payload_api_chamadas_hora(self.data_yyyymmdd, operacao, hora),
+            )
+            por_hora[hora] = validar_e_extrair_json(
+                resposta,
+                contexto=f"url={url}, endpoint=getTA1, operacao={operacao}, hora={hora:02d}",
+            )
+        return por_hora
 
     def coletar_agentes(self) -> dict[str, Any]:
         url = self.urls.api_get_pa1()

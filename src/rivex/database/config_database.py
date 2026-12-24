@@ -9,8 +9,43 @@ from psycopg2 import OperationalError, sql
 from dotenv import load_dotenv
 
 from src.rivex.config.settings import DatabaseSettings
-from src.rivex.domain.registros import ClienteRegistro, OperadorRegistro
+from src.rivex.domain.registros import ChamadaHoraRegistro, ClienteRegistro, OperadorRegistro
 from src.rivex.utils.logging_config import LoadLogger, SystemLogger
+
+QUERY_CRIAR_TABELA_CHAMADAS_HORA = """
+    CREATE TABLE IF NOT EXISTS core.chamadas_cliente_hora (
+        discador TEXT NOT NULL,
+        tech INTEGER NOT NULL DEFAULT 0,
+        equipe TEXT NOT NULL,
+        data DATE NOT NULL,
+        hora SMALLINT NOT NULL CHECK (hora >= 0 AND hora <= 23),
+        chamadas INTEGER NOT NULL,
+        completas INTEGER NOT NULL,
+        recusadas INTEGER NOT NULL,
+        abandonadas INTEGER NOT NULL,
+        taxa_completamento DOUBLE PRECISION NOT NULL DEFAULT 0,
+        rota_cliente TEXT,
+        PRIMARY KEY (discador, tech, equipe, data, hora)
+    );
+"""
+
+QUERY_INSERT_CHAMADAS_HORA = """
+    INSERT INTO core.chamadas_cliente_hora (
+        discador, tech, equipe, data, hora, chamadas, completas,
+        recusadas, abandonadas, taxa_completamento, rota_cliente
+    )
+    VALUES (
+        %(discador)s, %(tech)s, %(cliente)s, %(data)s, %(hora)s, %(chamadas)s,
+        %(aceitas)s, %(recusadas)s, %(abandonadas)s, %(taxa_completamento)s, %(rota_cliente)s
+    )
+    ON CONFLICT (discador, tech, equipe, data, hora) DO UPDATE SET
+        chamadas = EXCLUDED.chamadas,
+        completas = EXCLUDED.completas,
+        recusadas = EXCLUDED.recusadas,
+        abandonadas = EXCLUDED.abandonadas,
+        taxa_completamento = EXCLUDED.taxa_completamento,
+        rota_cliente = EXCLUDED.rota_cliente;
+"""
 
 
 class ConexaoDatabaseRivex:
@@ -219,6 +254,38 @@ class DatabaseBase:
             self.conexao.rollback()
             self.load_log.registrar_erro_db(
                 "enviar_dados", erro, cliente=dados_cliente.cliente
+            )
+            raise
+
+    def enviar_chamadas_hora(
+        self,
+        registros_hora: list[ChamadaHoraRegistro],
+        tech_fallback: int = 0,
+        commit: bool = True,
+    ) -> None:
+        """Persiste registros horários em ``core.chamadas_cliente_hora``."""
+        if not registros_hora:
+            return
+        itens: list[dict] = []
+        for reg in registros_hora:
+            item = reg.model_dump()
+            item["discador"] = str(item.get("discador") or self.servico).strip().lower()
+            item["tech"] = self.resolver_tech_trello(
+                str(item.get("cliente") or ""),
+                int(item.get("tech") or tech_fallback),
+            )
+            itens.append(item)
+        try:
+            self.cursor.executemany(QUERY_INSERT_CHAMADAS_HORA, itens)
+            if commit:
+                self.conexao.commit()
+        except Exception as erro:
+            if commit:
+                self.conexao.rollback()
+            self.load_log.registrar_erro_db(
+                "enviar_chamadas_hora",
+                erro,
+                cliente=registros_hora[0].cliente,
             )
             raise
 

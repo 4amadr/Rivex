@@ -49,3 +49,11 @@ def payload_api_chamadas(data_yyyymmdd: str, operacao: str) -> dict[str, str]:
         "ate": f"{data_yyyymmdd}235959",
         "operacao": operacao.strip(),
     }
+
+
+def payload_api_chamadas_hora(data_yyyymmdd: str, operacao: str, hora: int) -> dict[str, str]:
+    return {
+        "de": f"{data_yyyymmdd}{hora:02d}0000",
+        "ate": f"{data_yyyymmdd}{hora:02d}5959",
+        "operacao": operacao.strip(),
+    }
